@@ -299,8 +299,6 @@ export function App() {
       if (closed) return;
       const resources = pendingResources;
       pendingResources = new Set<string>();
-      const state = liveSyncRefs.current;
-      const isEditingLocally = state.saveStatus === 'dirty' || state.saveStatus === 'saving';
 
       try {
         const [
@@ -319,6 +317,11 @@ export function App() {
           api.listContacts(),
         ]);
         if (closed) return;
+
+        // Re-read the latest edit state & active IDs after the fetch completes so typing
+        // that started while requests were in flight is never overwritten.
+        const state = liveSyncRefs.current;
+        const isEditingLocally = state.saveStatus === 'dirty' || state.saveStatus === 'saving';
 
         // Preserve any locally-dirty active entity while syncing everything else
         setResumes((prev) => {
@@ -339,21 +342,27 @@ export function App() {
           if (!localActive) return loadedJobs;
           return loadedJobs.map((j) => (j.id === localActive.id ? localActive : j));
         });
-        setCompanies(loadedCompanies);
+        setCompanies((prev) => {
+          if (!isEditingLocally || !state.activeCompanyId) return loadedCompanies;
+          const localActive = prev.find((c) => c.id === state.activeCompanyId);
+          if (!localActive) return loadedCompanies;
+          return loadedCompanies.map((c) => (c.id === localActive.id ? localActive : c));
+        });
         setRecommendations(loadedRecs);
         setContacts(loadedContacts);
 
         // If the active role or company was deleted externally, fall back cleanly to Kanban
         if (state.view === 'role' && state.activeJobId) {
-          if (!loadedJobs.some((j) => j.id === state.activeJobId)) {
+          const targetJobId = state.activeJobId;
+          if (!loadedJobs.some((j) => j.id === targetJobId)) {
             setActiveJobId(null);
             setView('kanban');
           } else {
             const [snaps, linkedContacts] = await Promise.all([
-              api.listSnapshots(state.activeJobId),
-              api.listJobContacts(state.activeJobId),
+              api.listSnapshots(targetJobId),
+              api.listJobContacts(targetJobId),
             ]);
-            if (!closed) {
+            if (!closed && liveSyncRefs.current.activeJobId === targetJobId) {
               setSnapshots(snaps);
               setRoleContacts(linkedContacts);
             }
@@ -372,19 +381,25 @@ export function App() {
           resources.has('all') ||
           resources.has('jobs')
         ) {
-          if (state.activeResumeId) {
+          const targetResumeId = liveSyncRefs.current.activeResumeId;
+          if (targetResumeId) {
             api
-              .listAttachments('resume', state.activeResumeId)
+              .listAttachments('resume', targetResumeId)
               .then((rows) => {
-                if (!closed) setResumeAttachments(rows);
+                if (!closed && liveSyncRefs.current.activeResumeId === targetResumeId) {
+                  setResumeAttachments(rows);
+                }
               })
               .catch(() => {});
           }
-          if (state.activeLetterId) {
+          const targetLetterId = liveSyncRefs.current.activeLetterId;
+          if (targetLetterId) {
             api
-              .listAttachments('cover_letter', state.activeLetterId)
+              .listAttachments('cover_letter', targetLetterId)
               .then((rows) => {
-                if (!closed) setCoverLetterAttachments(rows);
+                if (!closed && liveSyncRefs.current.activeLetterId === targetLetterId) {
+                  setCoverLetterAttachments(rows);
+                }
               })
               .catch(() => {});
           }

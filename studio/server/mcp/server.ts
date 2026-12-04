@@ -997,15 +997,19 @@ export function createStudioMcpServer(db: StudioDb, options: StudioMcpOptions = 
         relationship: ContactRelationshipSchema.optional()
           .default('hiring_manager')
           .describe('Relationship to jobId when linking'),
-        name: z.string().min(1),
-        title: z.string().optional().default('').describe('Contact’s role/title in the company'),
-        email: z.string().optional().default(''),
-        phone: z.string().optional().default(''),
-        linkedin: z.string().optional().default(''),
-        github: z.string().optional().default(''),
-        twitter: z.string().optional().default(''),
-        website: z.string().optional().default(''),
-        notes: z.string().optional().default(''),
+        name: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Contact full name (required when creating; optional when updating)'),
+        title: z.string().optional().describe('Contact’s role/title in the company'),
+        email: z.string().optional(),
+        phone: z.string().optional(),
+        linkedin: z.string().optional(),
+        github: z.string().optional(),
+        twitter: z.string().optional(),
+        website: z.string().optional(),
+        notes: z.string().optional(),
       },
     },
     async (input) => {
@@ -1025,19 +1029,22 @@ export function createStudioMcpServer(db: StudioDb, options: StudioMcpOptions = 
         await db
           .update(contacts)
           .set({
-            name: input.name.trim(),
-            title: input.title.trim(),
-            email: input.email.trim(),
-            phone: input.phone.trim(),
-            linkedin: input.linkedin.trim(),
-            github: input.github.trim(),
-            twitter: input.twitter.trim(),
-            website: input.website.trim(),
-            notes: input.notes,
+            name: input.name !== undefined ? input.name.trim() : existing.name,
+            title: input.title !== undefined ? input.title.trim() : existing.title,
+            email: input.email !== undefined ? input.email.trim() : existing.email,
+            phone: input.phone !== undefined ? input.phone.trim() : existing.phone,
+            linkedin: input.linkedin !== undefined ? input.linkedin.trim() : existing.linkedin,
+            github: input.github !== undefined ? input.github.trim() : existing.github,
+            twitter: input.twitter !== undefined ? input.twitter.trim() : existing.twitter,
+            website: input.website !== undefined ? input.website.trim() : existing.website,
+            notes: input.notes !== undefined ? input.notes : existing.notes,
             updatedAt: now,
           })
           .where(eq(contacts.id, contactId));
       } else {
+        if (!input.name?.trim()) {
+          return errorResult('Provide name when creating a contact.');
+        }
         if (!resolvedCompanyId) {
           return errorResult('Provide companyId (or jobId) when creating a contact.');
         }
@@ -1052,14 +1059,14 @@ export function createStudioMcpServer(db: StudioDb, options: StudioMcpOptions = 
           id: contactId,
           companyId: resolvedCompanyId,
           name: input.name.trim(),
-          title: input.title.trim(),
-          email: input.email.trim(),
-          phone: input.phone.trim(),
-          linkedin: input.linkedin.trim(),
-          github: input.github.trim(),
-          twitter: input.twitter.trim(),
-          website: input.website.trim(),
-          notes: input.notes,
+          title: (input.title ?? '').trim(),
+          email: (input.email ?? '').trim(),
+          phone: (input.phone ?? '').trim(),
+          linkedin: (input.linkedin ?? '').trim(),
+          github: (input.github ?? '').trim(),
+          twitter: (input.twitter ?? '').trim(),
+          website: (input.website ?? '').trim(),
+          notes: input.notes ?? '',
           createdAt: now,
           updatedAt: now,
         });

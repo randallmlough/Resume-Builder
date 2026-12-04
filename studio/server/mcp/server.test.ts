@@ -186,6 +186,21 @@ describe('Resume Studio MCP Server (Streamable HTTP /mcp)', () => {
       expect(contactResult.contact.name).toBe('Alex Rivera');
       expect(contactResult.relationship).toBe('hiring_manager');
 
+      // Partial update of existing contact must preserve omitted fields (name, email, linkedin)
+      const updatedContactResult = parseToolJson(
+        await mcpCall(app, 'tools/call', {
+          name: 'upsert_company_contact',
+          arguments: {
+            contactId: contactResult.contact.id,
+            title: 'SVP of Engineering',
+          },
+        })
+      );
+      expect(updatedContactResult.contact.name).toBe('Alex Rivera');
+      expect(updatedContactResult.contact.title).toBe('SVP of Engineering');
+      expect(updatedContactResult.contact.email).toBe('alex@linear.app');
+      expect(updatedContactResult.contact.linkedin).toBe('https://linkedin.com/in/alexrivera');
+
       // Update relationship to decision_maker
       const relinkResult = parseToolJson(
         await mcpCall(app, 'tools/call', {
