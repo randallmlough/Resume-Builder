@@ -64,6 +64,7 @@ export type WorkerResponse =
 let compiler: TypstCompiler | null = null;
 let renderer: TypstRenderer | null = null;
 let initPromise: Promise<void> | null = null;
+let messageQueue: Promise<void> = Promise.resolve();
 
 async function ensureInitialized() {
   if (compiler && renderer) return;
@@ -122,9 +123,7 @@ function formatDiagnostics(diags: unknown[] | undefined): string[] {
   });
 }
 
-self.onmessage = async (event: MessageEvent<WorkerCompileRequest | { type: 'init' }>) => {
-  const msg = event.data;
-
+async function handleMessage(msg: WorkerCompileRequest | { type: 'init' }) {
   if (msg.type === 'init') {
     try {
       await ensureInitialized();
@@ -239,4 +238,9 @@ self.onmessage = async (event: MessageEvent<WorkerCompileRequest | { type: 'init
       message: err instanceof Error ? err.message : String(err),
     } satisfies WorkerResponse);
   }
+}
+
+self.onmessage = (event: MessageEvent<WorkerCompileRequest | { type: 'init' }>) => {
+  const msg = event.data;
+  messageQueue = messageQueue.then(() => handleMessage(msg));
 };
