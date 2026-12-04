@@ -59,7 +59,7 @@ const TOOL_GROUPS: {
       },
       {
         name: 'sync_job_from_master',
-        desc: 'Pull updated contact info or selected sections from Master into a role resume.',
+        desc: 'Replaces role experience, projects, skills, education, and contact info with Master while preserving custom summary and hide overrides.',
       },
       {
         name: 'freeze_job_snapshot',
@@ -118,7 +118,7 @@ export function McpSettingsPanel({ sseConnected, lastAgentSyncAt }: McpSettingsP
       mcpServers: {
         'resume-studio': {
           command: 'npm',
-          args: ['--prefix', '/path/to/get-a-job/studio', 'run', 'mcp'],
+          args: ['--prefix', '/path/to/Resume-Builder/studio', 'run', '--silent', 'mcp'],
         },
       },
     },
@@ -278,7 +278,8 @@ export function McpSettingsPanel({ sseConnected, lastAgentSyncAt }: McpSettingsP
           <p className="text-xs text-stone-500 flex items-start gap-2">
             <Terminal className="w-4 h-4 shrink-0 text-stone-400 mt-0.5" />
             <span>
-              Replace <code className="bg-stone-100 px-1 rounded">/path/to/get-a-job/studio</code>{' '}
+              Replace{' '}
+              <code className="bg-stone-100 px-1 rounded">/path/to/Resume-Builder/studio</code>{' '}
               with your local checkout path. Stdio mode talks directly to{' '}
               <code className="bg-stone-100 px-1 rounded">studio/data/studio.db</code> and notifies
               this browser automatically if the Studio server is running.

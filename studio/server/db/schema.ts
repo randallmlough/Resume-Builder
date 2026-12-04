@@ -64,8 +64,13 @@ export const resumeSnapshots = sqliteTable('resume_snapshots', {
   label: text('label').notNull(),
   dataJson: text('data_json').notNull(),
   configJson: text('config_json').notNull(),
+  coverLetterTitle: text('cover_letter_title').notNull().default(''),
+  coverLetterCompany: text('cover_letter_company').notNull().default(''),
   coverLetterMarkdown: text('cover_letter_markdown').notNull().default(''),
   attachedLetterIdsJson: text('attached_letter_ids_json').notNull().default('[]'),
+  coverLetterAttachedLetterIdsJson: text('cover_letter_attached_letter_ids_json')
+    .notNull()
+    .default('[]'),
   createdAt: text('created_at').notNull(),
 });
 

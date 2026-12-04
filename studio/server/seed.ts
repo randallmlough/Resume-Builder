@@ -11,7 +11,7 @@ import {
   type ResumeConfig,
   type ResumeData,
 } from '../shared/schema.js';
-import type { StudioDb } from './db/index.js';
+import { withTransaction, type StudioDb } from './db/index.js';
 import { coverLetters, resumes } from './db/schema.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -178,32 +178,34 @@ Best regards,
 Your Name`;
 
 export async function seedIfEmpty(db: StudioDb, repoRoot = REPO_ROOT) {
-  const [{ value }] = await db.select({ value: count() }).from(resumes);
-  if (value > 0) return;
+  await withTransaction(db, async () => {
+    const [{ value }] = await db.select({ value: count() }).from(resumes);
+    if (value > 0) return;
 
-  const { data, config } = loadRepoResumeAndConfig(repoRoot);
-  const now = new Date().toISOString();
-  const resumeId = crypto.randomUUID();
+    const { data, config } = loadRepoResumeAndConfig(repoRoot);
+    const now = new Date().toISOString();
+    const resumeId = crypto.randomUUID();
 
-  await db.insert(resumes).values({
-    id: resumeId,
-    title: 'Master Resume',
-    dataJson: JSON.stringify(data),
-    configJson: JSON.stringify(config),
-    isMaster: 1,
-    parentResumeId: null,
-    baseSyncedAt: now,
-    createdAt: now,
-    updatedAt: now,
-  });
+    await db.insert(resumes).values({
+      id: resumeId,
+      title: 'Master Resume',
+      dataJson: JSON.stringify(data),
+      configJson: JSON.stringify(config),
+      isMaster: 1,
+      parentResumeId: null,
+      baseSyncedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    });
 
-  await db.insert(coverLetters).values({
-    id: crypto.randomUUID(),
-    resumeId,
-    title: 'General Cover Letter',
-    company: 'Sample Company',
-    bodyMarkdown: SAMPLE_COVER_LETTER,
-    createdAt: now,
-    updatedAt: now,
+    await db.insert(coverLetters).values({
+      id: crypto.randomUUID(),
+      resumeId,
+      title: 'General Cover Letter',
+      company: 'Sample Company',
+      bodyMarkdown: SAMPLE_COVER_LETTER,
+      createdAt: now,
+      updatedAt: now,
+    });
   });
 }

@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { and, asc, desc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   ContactRelationshipSchema,
@@ -10,7 +10,7 @@ import {
   type ContactRelationship,
 } from '../../shared/schema.js';
 import { computeResumeDiffs, pullUpdatesFromMaster } from '../../shared/resumeDiff.js';
-import type { StudioDb } from '../db/index.js';
+import { withTransaction, type StudioDb } from '../db/index.js';
 import {
   companies,
   contacts,
@@ -65,13 +65,30 @@ export function createStudioMcpServer(db: StudioDb, options: StudioMcpOptions = 
     const [roleResume] = await db.select().from(resumes).where(eq(resumes.id, job.resumeId));
     if (!roleResume) return null;
 
+    let coverTitle = '';
+    let coverCompany = '';
     let coverMarkdown = '';
+    let coverAttLinks: { letterId: string }[] = [];
     if (job.coverLetterId) {
       const [cl] = await db
         .select()
         .from(coverLetters)
         .where(eq(coverLetters.id, job.coverLetterId));
-      if (cl) coverMarkdown = cl.bodyMarkdown;
+      if (cl) {
+        coverTitle = cl.title;
+        coverCompany = cl.company;
+        coverMarkdown = cl.bodyMarkdown;
+      }
+      coverAttLinks = await db
+        .select({ letterId: documentAttachments.letterId })
+        .from(documentAttachments)
+        .where(
+          and(
+            eq(documentAttachments.targetType, 'cover_letter'),
+            eq(documentAttachments.targetId, job.coverLetterId)
+          )
+        )
+        .orderBy(asc(documentAttachments.position));
     }
 
     const attLinks = await db
@@ -93,8 +110,11 @@ export function createStudioMcpServer(db: StudioDb, options: StudioMcpOptions = 
       label,
       dataJson: roleResume.dataJson,
       configJson: roleResume.configJson,
+      coverLetterTitle: coverTitle,
+      coverLetterCompany: coverCompany,
       coverLetterMarkdown: coverMarkdown,
       attachedLetterIdsJson: JSON.stringify(attLinks.map((a) => a.letterId)),
+      coverLetterAttachedLetterIdsJson: JSON.stringify(coverAttLinks.map((a) => a.letterId)),
       createdAt: now,
     });
     return { id: snapId, label, createdAt: now };
@@ -285,7 +305,7 @@ export function createStudioMcpServer(db: StudioDb, options: StudioMcpOptions = 
 2. Identify the highest-signal skills, projects, and experience bullets matching the job requirements.
 3. Use patch_resume with surgical operations (set_summary, toggle_visibility, update_bullet, reorder_section, add_skills) rather than rewriting everything. Do NOT invent experience or metrics that aren't grounded in the Master profile.
 4. Draft a concise, specific cover letter using update_cover_letter.
-5. Summarize the exact changes made and note the auto-created backup snapshot.`,
+5. Summarize the exact changes made and note any auto-created backup snapshot (created automatically when editing role documents).`,
           },
         },
       ],
@@ -341,26 +361,43 @@ export function createStudioMcpServer(db: StudioDb, options: StudioMcpOptions = 
         ? await db.select().from(coverLetters).where(eq(coverLetters.id, job.coverLetterId))
         : [undefined];
 
-      const [companyContacts, roleContactLinks, snaps, attLinks, allRecs] = await Promise.all([
-        db.select().from(contacts).where(eq(contacts.companyId, job.companyId)).orderBy(asc(contacts.name)),
-        db.select().from(jobPostingContacts).where(eq(jobPostingContacts.jobPostingId, job.id)),
-        db
-          .select()
-          .from(resumeSnapshots)
-          .where(eq(resumeSnapshots.jobPostingId, job.id))
-          .orderBy(desc(resumeSnapshots.createdAt)),
-        db
-          .select()
-          .from(documentAttachments)
-          .where(
-            and(
-              eq(documentAttachments.targetType, 'resume'),
-              eq(documentAttachments.targetId, job.resumeId)
+      const [companyContacts, roleContactLinks, snaps, attLinks, coverAttLinks, allRecs] =
+        await Promise.all([
+          db
+            .select()
+            .from(contacts)
+            .where(eq(contacts.companyId, job.companyId))
+            .orderBy(asc(contacts.name)),
+          db.select().from(jobPostingContacts).where(eq(jobPostingContacts.jobPostingId, job.id)),
+          db
+            .select()
+            .from(resumeSnapshots)
+            .where(eq(resumeSnapshots.jobPostingId, job.id))
+            .orderBy(desc(resumeSnapshots.createdAt)),
+          db
+            .select()
+            .from(documentAttachments)
+            .where(
+              and(
+                eq(documentAttachments.targetType, 'resume'),
+                eq(documentAttachments.targetId, job.resumeId)
+              )
             )
-          )
-          .orderBy(asc(documentAttachments.position)),
-        db.select().from(recommendationLetters),
-      ]);
+            .orderBy(asc(documentAttachments.position)),
+          job.coverLetterId
+            ? db
+                .select()
+                .from(documentAttachments)
+                .where(
+                  and(
+                    eq(documentAttachments.targetType, 'cover_letter'),
+                    eq(documentAttachments.targetId, job.coverLetterId)
+                  )
+                )
+                .orderBy(asc(documentAttachments.position))
+            : Promise.resolve([]),
+          db.select().from(recommendationLetters),
+        ]);
 
       const roleData = roleResume ? ResumeDataSchema.parse(JSON.parse(roleResume.dataJson)) : null;
       const roleConfig = roleResume
@@ -374,7 +411,13 @@ export function createStudioMcpServer(db: StudioDb, options: StudioMcpOptions = 
           ? computeResumeDiffs(masterData, masterConfig, roleData, roleConfig)
           : [];
 
-      const contactsById = new Map(companyContacts.map((c) => [c.id, c]));
+      // Resolve ALL linked role contacts (including cross-company recruiters/referrals)
+      const linkedContactIds = roleContactLinks.map((l) => l.contactId);
+      const linkedContactRows =
+        linkedContactIds.length > 0
+          ? await db.select().from(contacts).where(inArray(contacts.id, linkedContactIds))
+          : [];
+      const contactsById = new Map(linkedContactRows.map((c) => [c.id, c]));
       const roleContacts = roleContactLinks
         .map((l) => {
           const c = contactsById.get(l.contactId);
@@ -383,10 +426,19 @@ export function createStudioMcpServer(db: StudioDb, options: StudioMcpOptions = 
         .filter(Boolean);
 
       const recsById = new Map(allRecs.map((r) => [r.id, r]));
-      const attachedRecommendations = attLinks
-        .map((a) => recsById.get(a.letterId))
-        .filter(Boolean)
-        .map((r) => ({ id: r!.id, title: r!.title, authorName: r!.authorName, pageCount: r!.pageCount }));
+      const mapAttached = (links: typeof attLinks) =>
+        links
+          .map((a) => recsById.get(a.letterId))
+          .filter(Boolean)
+          .map((r) => ({
+            id: r!.id,
+            title: r!.title,
+            authorName: r!.authorName,
+            pageCount: r!.pageCount,
+          }));
+
+      const attachedRecommendations = mapAttached(attLinks);
+      const coverLetterAttachedRecommendations = mapAttached(coverAttLinks);
 
       return jsonText({
         job,
@@ -406,6 +458,7 @@ export function createStudioMcpServer(db: StudioDb, options: StudioMcpOptions = 
         roleContacts,
         companyContacts,
         attachedRecommendations,
+        coverLetterAttachedRecommendations,
         snapshots: snaps.map((s) => ({ id: s.id, label: s.label, createdAt: s.createdAt })),
       });
     }
@@ -454,24 +507,29 @@ export function createStudioMcpServer(db: StudioDb, options: StudioMcpOptions = 
       annotations: { idempotentHint: true },
     },
     async ({ name, website, notes }) => {
-      const all = await db.select().from(companies);
-      const existing = all.find((c) => c.name.toLowerCase() === name.trim().toLowerCase());
-      if (existing) {
-        return jsonText({ created: false, company: existing });
-      }
-      const id = crypto.randomUUID();
-      const now = new Date().toISOString();
-      await db.insert(companies).values({
-        id,
-        name: name.trim(),
-        website: website.trim(),
-        notes,
-        createdAt: now,
-        updatedAt: now,
+      const cleanName = name.trim();
+      if (!cleanName) return errorResult('Company name cannot be empty.');
+      const result = await withTransaction(db, async () => {
+        const all = await db.select().from(companies);
+        const existing = all.find((c) => c.name.trim().toLowerCase() === cleanName.toLowerCase());
+        if (existing) {
+          return { created: false, company: existing };
+        }
+        const id = crypto.randomUUID();
+        const now = new Date().toISOString();
+        await db.insert(companies).values({
+          id,
+          name: cleanName,
+          website: website.trim(),
+          notes,
+          createdAt: now,
+          updatedAt: now,
+        });
+        const [created] = await db.select().from(companies).where(eq(companies.id, id));
+        return { created: true, company: created };
       });
-      const [created] = await db.select().from(companies).where(eq(companies.id, id));
-      await notify('companies', id);
-      return jsonText({ created: true, company: created });
+      if (result.created) await notify('companies', result.company.id);
+      return jsonText(result);
     }
   );
 
@@ -488,21 +546,26 @@ export function createStudioMcpServer(db: StudioDb, options: StudioMcpOptions = 
       },
     },
     async ({ companyId, name, website, notes }) => {
-      const [existing] = await db.select().from(companies).where(eq(companies.id, companyId));
-      if (!existing) return errorResult(`Company not found: ${companyId}`);
-      const now = new Date().toISOString();
-      await db
-        .update(companies)
-        .set({
-          name: name?.trim() ?? existing.name,
-          website: website !== undefined ? website.trim() : existing.website,
-          notes: notes ?? existing.notes,
-          updatedAt: now,
-        })
-        .where(eq(companies.id, companyId));
-      const [updated] = await db.select().from(companies).where(eq(companies.id, companyId));
+      const outcome = await withTransaction(db, async () => {
+        const [existing] = await db.select().from(companies).where(eq(companies.id, companyId));
+        if (!existing) return { error: `Company not found: ${companyId}` as const };
+        const patch: Partial<typeof companies.$inferInsert> = {
+          updatedAt: new Date().toISOString(),
+        };
+        if (name !== undefined) {
+          const cleanName = name.trim();
+          if (!cleanName) return { error: 'Company name cannot be empty.' as const };
+          patch.name = cleanName;
+        }
+        if (website !== undefined) patch.website = website.trim();
+        if (notes !== undefined) patch.notes = notes;
+        await db.update(companies).set(patch).where(eq(companies.id, companyId));
+        const [updated] = await db.select().from(companies).where(eq(companies.id, companyId));
+        return { updated };
+      });
+      if ('error' in outcome && outcome.error) return errorResult(outcome.error);
       await notify('companies', companyId);
-      return jsonText(updated);
+      return jsonText(outcome.updated);
     }
   );
 
@@ -530,132 +593,183 @@ export function createStudioMcpServer(db: StudioDb, options: StudioMcpOptions = 
       },
     },
     async (input) => {
-      const now = new Date().toISOString();
-      let companyId = input.companyId;
-      let companyName = input.companyName?.trim() ?? '';
-
-      if (companyId) {
-        const [comp] = await db.select().from(companies).where(eq(companies.id, companyId));
-        if (!comp) return errorResult(`Company not found: ${companyId}`);
-        companyName = comp.name;
-      } else if (companyName) {
-        const allComps = await db.select().from(companies);
-        const match = allComps.find((c) => c.name.toLowerCase() === companyName.toLowerCase());
-        if (match) {
-          companyId = match.id;
-          companyName = match.name;
-        } else {
-          companyId = crypto.randomUUID();
-          await db.insert(companies).values({
-            id: companyId,
-            name: companyName,
-            website: '',
-            notes: '',
-            createdAt: now,
-            updatedAt: now,
-          });
-        }
-      } else {
+      const roleTitle = input.title.trim();
+      if (!roleTitle) return errorResult('Job title cannot be empty.');
+      if (!input.companyId && !input.companyName?.trim()) {
         return errorResult('Provide either companyId or companyName.');
       }
 
-      const master = await findMasterResume();
-      if (!master) return errorResult('No Master resume found to fork from.');
+      const outcome = await withTransaction(db, async () => {
+        // Validate prerequisites BEFORE mutating anything
+        const master = await findMasterResume();
+        if (!master) return { error: 'No Master resume found to fork from.' as const };
 
-      const roleTitle = input.title.trim();
-      const roleResumeId = crypto.randomUUID();
-      await db.insert(resumes).values({
-        id: roleResumeId,
-        title: `${companyName} — ${roleTitle}`,
-        dataJson: master.dataJson,
-        configJson: master.configJson,
-        isMaster: 0,
-        parentResumeId: master.id,
-        baseSyncedAt: master.updatedAt,
-        createdAt: now,
-        updatedAt: now,
-      });
+        let sourceCover: typeof coverLetters.$inferSelect | undefined;
+        if (input.sourceCoverLetterId !== undefined) {
+          const [found] = await db
+            .select()
+            .from(coverLetters)
+            .where(eq(coverLetters.id, input.sourceCoverLetterId));
+          if (!found) {
+            return { error: `Cover letter template not found: ${input.sourceCoverLetterId}` as const };
+          }
+          if (found.resumeId !== master.id) {
+            return {
+              error: `Cover letter ${input.sourceCoverLetterId} is not a Global Cover Letter template (belongs to a role resume).` as const,
+            };
+          }
+          sourceCover = found;
+        } else {
+          const [latestGlobal] = await db
+            .select()
+            .from(coverLetters)
+            .where(eq(coverLetters.resumeId, master.id))
+            .orderBy(desc(coverLetters.updatedAt));
+          sourceCover = latestGlobal;
+        }
 
-      // Copy default Master attachments
-      const srcAtts = await db
-        .select()
-        .from(documentAttachments)
-        .where(
-          and(
-            eq(documentAttachments.targetType, 'resume'),
-            eq(documentAttachments.targetId, master.id)
-          )
-        )
-        .orderBy(asc(documentAttachments.position));
-      for (const att of srcAtts) {
-        await db.insert(documentAttachments).values({
-          id: crypto.randomUUID(),
-          targetType: 'resume',
-          targetId: roleResumeId,
-          letterId: att.letterId,
-          position: att.position,
+        const now = new Date().toISOString();
+        let companyId = input.companyId;
+        let companyName = input.companyName?.trim() ?? '';
+
+        if (companyId) {
+          const [comp] = await db.select().from(companies).where(eq(companies.id, companyId));
+          if (!comp) return { error: `Company not found: ${companyId}` as const };
+          companyName = comp.name;
+        } else {
+          const allComps = await db.select().from(companies);
+          const match = allComps.find(
+            (c) => c.name.trim().toLowerCase() === companyName.toLowerCase()
+          );
+          if (match) {
+            companyId = match.id;
+            companyName = match.name;
+          } else {
+            companyId = crypto.randomUUID();
+            await db.insert(companies).values({
+              id: companyId,
+              name: companyName,
+              website: '',
+              notes: '',
+              createdAt: now,
+              updatedAt: now,
+            });
+          }
+        }
+
+        const roleResumeId = crypto.randomUUID();
+        await db.insert(resumes).values({
+          id: roleResumeId,
+          title: `${companyName} — ${roleTitle}`,
+          dataJson: master.dataJson,
+          configJson: master.configJson,
+          isMaster: 0,
+          parentResumeId: master.id,
+          baseSyncedAt: master.updatedAt,
           createdAt: now,
+          updatedAt: now,
         });
-      }
 
-      const masterData = ResumeDataSchema.parse(JSON.parse(master.dataJson));
-      let templateBody = `Dear ${companyName} Hiring Team,\n\nI am excited to apply for the **${roleTitle}** role at **${companyName}**.\n\nBest regards,\n\n${masterData.name || 'Your Name'}`;
+        // Copy default Master resume attachments
+        const srcAtts = await db
+          .select()
+          .from(documentAttachments)
+          .where(
+            and(
+              eq(documentAttachments.targetType, 'resume'),
+              eq(documentAttachments.targetId, master.id)
+            )
+          )
+          .orderBy(asc(documentAttachments.position));
+        for (const att of srcAtts) {
+          await db.insert(documentAttachments).values({
+            id: crypto.randomUUID(),
+            targetType: 'resume',
+            targetId: roleResumeId,
+            letterId: att.letterId,
+            position: att.position,
+            createdAt: now,
+          });
+        }
 
-      const sourceCover = input.sourceCoverLetterId
-        ? (await db.select().from(coverLetters).where(eq(coverLetters.id, input.sourceCoverLetterId)))[0]
-        : (
-            await db
-              .select()
-              .from(coverLetters)
-              .where(eq(coverLetters.resumeId, master.id))
-              .orderBy(desc(coverLetters.updatedAt))
-          )[0];
+        const masterData = ResumeDataSchema.parse(JSON.parse(master.dataJson));
+        let templateBody = `Dear ${companyName} Hiring Team,\n\nI am excited to apply for the **${roleTitle}** role at **${companyName}**.\n\nBest regards,\n\n${masterData.name || 'Your Name'}`;
 
-      if (sourceCover && sourceCover.bodyMarkdown.trim()) {
-        templateBody = sourceCover.bodyMarkdown
-          .replace(/\{\{\s*company\s*\}\}/gi, companyName)
-          .replace(/\{\{\s*role\s*\}\}/gi, roleTitle);
-      }
+        if (sourceCover && sourceCover.bodyMarkdown.trim()) {
+          templateBody = sourceCover.bodyMarkdown
+            .replace(/\{\{\s*company\s*\}\}/gi, companyName)
+            .replace(/\{\{\s*role\s*\}\}/gi, roleTitle);
+        }
 
-      const coverLetterId = crypto.randomUUID();
-      await db.insert(coverLetters).values({
-        id: coverLetterId,
-        resumeId: roleResumeId,
-        title: `${companyName} — ${roleTitle}`,
-        company: companyName,
-        bodyMarkdown: templateBody,
-        createdAt: now,
-        updatedAt: now,
+        const coverLetterId = crypto.randomUUID();
+        await db.insert(coverLetters).values({
+          id: coverLetterId,
+          resumeId: roleResumeId,
+          title: `${companyName} — ${roleTitle}`,
+          company: companyName,
+          bodyMarkdown: templateBody,
+          createdAt: now,
+          updatedAt: now,
+        });
+
+        // Copy cover-letter template attachments when a template cover letter was used
+        if (sourceCover) {
+          const srcCoverAtts = await db
+            .select()
+            .from(documentAttachments)
+            .where(
+              and(
+                eq(documentAttachments.targetType, 'cover_letter'),
+                eq(documentAttachments.targetId, sourceCover.id)
+              )
+            )
+            .orderBy(asc(documentAttachments.position));
+          for (const att of srcCoverAtts) {
+            await db.insert(documentAttachments).values({
+              id: crypto.randomUUID(),
+              targetType: 'cover_letter',
+              targetId: coverLetterId,
+              letterId: att.letterId,
+              position: att.position,
+              createdAt: now,
+            });
+          }
+        }
+
+        const jobId = crypto.randomUUID();
+        await db.insert(jobPostings).values({
+          id: jobId,
+          companyId,
+          title: roleTitle,
+          stage: input.stage,
+          url: input.url.trim(),
+          location: input.location.trim(),
+          compensation: input.compensation.trim(),
+          description: input.description,
+          notes: input.notes,
+          appliedAt: input.stage === 'applied' ? now : null,
+          resumeId: roleResumeId,
+          coverLetterId,
+          createdAt: now,
+          updatedAt: now,
+        });
+
+        return {
+          result: {
+            jobId,
+            companyId,
+            companyName,
+            title: roleTitle,
+            stage: input.stage,
+            resumeId: roleResumeId,
+            coverLetterId,
+          },
+        };
       });
 
-      const jobId = crypto.randomUUID();
-      await db.insert(jobPostings).values({
-        id: jobId,
-        companyId,
-        title: roleTitle,
-        stage: input.stage,
-        url: input.url.trim(),
-        location: input.location.trim(),
-        compensation: input.compensation.trim(),
-        description: input.description,
-        notes: input.notes,
-        appliedAt: input.stage === 'applied' ? now : null,
-        resumeId: roleResumeId,
-        coverLetterId,
-        createdAt: now,
-        updatedAt: now,
-      });
-
-      await notify('jobs', jobId);
-      return jsonText({
-        jobId,
-        companyId,
-        companyName,
-        title: roleTitle,
-        stage: input.stage,
-        resumeId: roleResumeId,
-        coverLetterId,
-      });
+      if ('error' in outcome && outcome.error) return errorResult(outcome.error);
+      await notify('jobs', outcome.result.jobId);
+      return jsonText(outcome.result);
     }
   );
 
@@ -677,33 +791,36 @@ export function createStudioMcpServer(db: StudioDb, options: StudioMcpOptions = 
       },
     },
     async ({ jobId, ...patch }) => {
-      const [existing] = await db.select().from(jobPostings).where(eq(jobPostings.id, jobId));
-      if (!existing) return errorResult(`Job posting not found: ${jobId}`);
+      const outcome = await withTransaction(db, async () => {
+        const [existing] = await db.select().from(jobPostings).where(eq(jobPostings.id, jobId));
+        if (!existing) return { error: `Job posting not found: ${jobId}` as const };
 
-      const now = new Date().toISOString();
-      const nextStage = patch.stage ?? existing.stage;
-      const appliedAt =
-        nextStage === 'applied' && !existing.appliedAt ? now : existing.appliedAt;
+        const now = new Date().toISOString();
+        const updates: Partial<typeof jobPostings.$inferInsert> = { updatedAt: now };
+        if (patch.title !== undefined) {
+          const cleanTitle = patch.title.trim();
+          if (!cleanTitle) return { error: 'Job title cannot be empty.' as const };
+          updates.title = cleanTitle;
+        }
+        if (patch.stage !== undefined) {
+          updates.stage = patch.stage;
+          if (patch.stage === 'applied' && !existing.appliedAt) {
+            updates.appliedAt = now;
+          }
+        }
+        if (patch.url !== undefined) updates.url = patch.url.trim();
+        if (patch.location !== undefined) updates.location = patch.location.trim();
+        if (patch.compensation !== undefined) updates.compensation = patch.compensation.trim();
+        if (patch.description !== undefined) updates.description = patch.description;
+        if (patch.notes !== undefined) updates.notes = patch.notes;
 
-      await db
-        .update(jobPostings)
-        .set({
-          title: patch.title?.trim() ?? existing.title,
-          stage: nextStage,
-          url: patch.url !== undefined ? patch.url.trim() : existing.url,
-          location: patch.location !== undefined ? patch.location.trim() : existing.location,
-          compensation:
-            patch.compensation !== undefined ? patch.compensation.trim() : existing.compensation,
-          description: patch.description ?? existing.description,
-          notes: patch.notes ?? existing.notes,
-          appliedAt,
-          updatedAt: now,
-        })
-        .where(eq(jobPostings.id, jobId));
-
-      const [updated] = await db.select().from(jobPostings).where(eq(jobPostings.id, jobId));
+        await db.update(jobPostings).set(updates).where(eq(jobPostings.id, jobId));
+        const [updated] = await db.select().from(jobPostings).where(eq(jobPostings.id, jobId));
+        return { updated };
+      });
+      if ('error' in outcome && outcome.error) return errorResult(outcome.error);
       await notify('jobs', jobId);
-      return jsonText(updated);
+      return jsonText(outcome.updated);
     }
   );
 
@@ -718,34 +835,37 @@ export function createStudioMcpServer(db: StudioDb, options: StudioMcpOptions = 
       annotations: { destructiveHint: true },
     },
     async ({ jobId }) => {
-      const [existing] = await db.select().from(jobPostings).where(eq(jobPostings.id, jobId));
-      if (!existing) return errorResult(`Job posting not found: ${jobId}`);
+      const outcome = await withTransaction(db, async () => {
+        const [existing] = await db.select().from(jobPostings).where(eq(jobPostings.id, jobId));
+        if (!existing) return { error: `Job posting not found: ${jobId}` as const };
 
-      if (existing.coverLetterId) {
+        if (existing.coverLetterId) {
+          await db
+            .delete(documentAttachments)
+            .where(
+              and(
+                eq(documentAttachments.targetType, 'cover_letter'),
+                eq(documentAttachments.targetId, existing.coverLetterId)
+              )
+            );
+        }
         await db
           .delete(documentAttachments)
           .where(
             and(
-              eq(documentAttachments.targetType, 'cover_letter'),
-              eq(documentAttachments.targetId, existing.coverLetterId)
+              eq(documentAttachments.targetType, 'resume'),
+              eq(documentAttachments.targetId, existing.resumeId)
             )
           );
-      }
-      await db
-        .delete(documentAttachments)
-        .where(
-          and(
-            eq(documentAttachments.targetType, 'resume'),
-            eq(documentAttachments.targetId, existing.resumeId)
-          )
-        );
-      await db.delete(jobPostings).where(eq(jobPostings.id, jobId));
+        await db.delete(jobPostings).where(eq(jobPostings.id, jobId));
 
-      const [roleResume] = await db.select().from(resumes).where(eq(resumes.id, existing.resumeId));
-      if (roleResume && !roleResume.isMaster) {
-        await db.delete(resumes).where(eq(resumes.id, existing.resumeId));
-      }
-
+        const [roleResume] = await db.select().from(resumes).where(eq(resumes.id, existing.resumeId));
+        if (roleResume && !roleResume.isMaster) {
+          await db.delete(resumes).where(eq(resumes.id, existing.resumeId));
+        }
+        return { deleted: true };
+      });
+      if ('error' in outcome && outcome.error) return errorResult(outcome.error);
       await notify('jobs', jobId);
       return jsonText({ deleted: true, jobId });
     }
@@ -773,64 +893,77 @@ export function createStudioMcpServer(db: StudioDb, options: StudioMcpOptions = 
       },
     },
     async ({ jobId, resumeId, operations, autoSnapshot }) => {
-      let targetResumeId = resumeId;
-      let targetJobId = jobId;
-
-      if (jobId) {
-        const [job] = await db.select().from(jobPostings).where(eq(jobPostings.id, jobId));
-        if (!job) return errorResult(`Job posting not found: ${jobId}`);
-        targetResumeId = job.resumeId;
-      } else if (resumeId) {
-        const [linkedJob] = await db
-          .select()
-          .from(jobPostings)
-          .where(eq(jobPostings.resumeId, resumeId));
-        if (linkedJob) targetJobId = linkedJob.id;
-      } else {
+      if (jobId && resumeId) {
+        return errorResult('Provide either jobId or resumeId, not both.');
+      }
+      if (!jobId && !resumeId) {
         return errorResult('Provide either jobId or resumeId.');
       }
 
-      const [row] = await db.select().from(resumes).where(eq(resumes.id, targetResumeId!));
-      if (!row) return errorResult(`Resume not found: ${targetResumeId}`);
+      const outcome = await withTransaction(db, async () => {
+        let targetResumeId = resumeId;
+        let targetJobId = jobId;
 
-      const currentData = ResumeDataSchema.parse(JSON.parse(row.dataJson));
-      const currentConfig = ResumeConfigSchema.parse(JSON.parse(row.configJson));
+        if (jobId) {
+          const [job] = await db.select().from(jobPostings).where(eq(jobPostings.id, jobId));
+          if (!job) return { error: `Job posting not found: ${jobId}` as const };
+          targetResumeId = job.resumeId;
+        } else if (resumeId) {
+          const [linkedJob] = await db
+            .select()
+            .from(jobPostings)
+            .where(eq(jobPostings.resumeId, resumeId));
+          if (linkedJob) targetJobId = linkedJob.id;
+        }
 
-      let patched: ReturnType<typeof applyResumePatches>;
-      try {
-        patched = applyResumePatches(currentData, currentConfig, operations);
-      } catch (err) {
-        return errorResult(err instanceof Error ? err.message : String(err));
-      }
+        const [row] = await db.select().from(resumes).where(eq(resumes.id, targetResumeId!));
+        if (!row) return { error: `Resume not found: ${targetResumeId}` as const };
 
-      let backupSnapshot: { id: string; label: string; createdAt: string } | null = null;
-      if (autoSnapshot && targetJobId) {
-        backupSnapshot = await createAutoSnapshot(
-          targetJobId,
-          `Auto-backup before agent edit (${new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })})`
-        );
-      }
+        const currentData = ResumeDataSchema.parse(JSON.parse(row.dataJson));
+        const currentConfig = ResumeConfigSchema.parse(JSON.parse(row.configJson));
 
-      const now = new Date().toISOString();
-      await db
-        .update(resumes)
-        .set({
-          dataJson: JSON.stringify(patched.data),
-          configJson: JSON.stringify(patched.config),
-          updatedAt: now,
-        })
-        .where(eq(resumes.id, row.id));
+        let patched: ReturnType<typeof applyResumePatches>;
+        try {
+          patched = applyResumePatches(currentData, currentConfig, operations);
+        } catch (err) {
+          return { error: err instanceof Error ? err.message : String(err) };
+        }
 
-      await notify('resumes', row.id);
-      if (backupSnapshot) await notify('snapshots', targetJobId);
+        let backupSnapshot: { id: string; label: string; createdAt: string } | null = null;
+        if (autoSnapshot && targetJobId) {
+          backupSnapshot = await createAutoSnapshot(
+            targetJobId,
+            `Auto-backup before agent edit (${new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })})`
+          );
+        }
 
-      return jsonText({
-        resumeId: row.id,
-        jobId: targetJobId ?? null,
-        applied: patched.applied,
-        backupSnapshot,
-        updatedAt: now,
+        const now = new Date().toISOString();
+        await db
+          .update(resumes)
+          .set({
+            dataJson: JSON.stringify(patched.data),
+            configJson: JSON.stringify(patched.config),
+            updatedAt: now,
+          })
+          .where(eq(resumes.id, row.id));
+
+        return {
+          result: {
+            resumeId: row.id,
+            jobId: targetJobId ?? null,
+            applied: patched.applied,
+            backupSnapshot,
+            updatedAt: now,
+          },
+        };
       });
+
+      if ('error' in outcome) return errorResult(outcome.error ?? 'Unknown error');
+      await notify('resumes', outcome.result.resumeId);
+      if (outcome.result.backupSnapshot && outcome.result.jobId) {
+        await notify('snapshots', outcome.result.jobId);
+      }
+      return jsonText(outcome.result);
     }
   );
 
@@ -846,33 +979,46 @@ export function createStudioMcpServer(db: StudioDb, options: StudioMcpOptions = 
       },
     },
     async ({ jobId, preserveCustomSummary }) => {
-      const [job] = await db.select().from(jobPostings).where(eq(jobPostings.id, jobId));
-      if (!job) return errorResult(`Job posting not found: ${jobId}`);
+      const outcome = await withTransaction(db, async () => {
+        const [job] = await db.select().from(jobPostings).where(eq(jobPostings.id, jobId));
+        if (!job) return { error: `Job posting not found: ${jobId}` as const };
 
-      const master = await findMasterResume();
-      const [roleResume] = await db.select().from(resumes).where(eq(resumes.id, job.resumeId));
-      if (!master || !roleResume) return errorResult('Master or role resume not found.');
+        const master = await findMasterResume();
+        const [roleResume] = await db.select().from(resumes).where(eq(resumes.id, job.resumeId));
+        if (!master || !roleResume) return { error: 'Master or role resume not found.' as const };
 
-      await createAutoSnapshot(jobId, 'Auto-backup before Master sync');
+        await createAutoSnapshot(jobId, 'Auto-backup before Master sync');
 
-      const merged = pullUpdatesFromMaster(
-        ResumeDataSchema.parse(JSON.parse(master.dataJson)),
-        ResumeDataSchema.parse(JSON.parse(roleResume.dataJson)),
-        preserveCustomSummary
-      );
-      const now = new Date().toISOString();
-      await db
-        .update(resumes)
-        .set({
-          dataJson: JSON.stringify(merged),
-          parentResumeId: master.id,
-          baseSyncedAt: master.updatedAt,
-          updatedAt: now,
-        })
-        .where(eq(resumes.id, roleResume.id));
+        const merged = pullUpdatesFromMaster(
+          ResumeDataSchema.parse(JSON.parse(master.dataJson)),
+          ResumeDataSchema.parse(JSON.parse(roleResume.dataJson)),
+          preserveCustomSummary
+        );
+        const now = new Date().toISOString();
+        await db
+          .update(resumes)
+          .set({
+            dataJson: JSON.stringify(merged),
+            parentResumeId: master.id,
+            baseSyncedAt: master.updatedAt,
+            updatedAt: now,
+          })
+          .where(eq(resumes.id, roleResume.id));
 
-      await notify('resumes', roleResume.id);
-      return jsonText({ synced: true, jobId, resumeId: roleResume.id, baseSyncedAt: master.updatedAt });
+        return {
+          result: {
+            synced: true,
+            jobId,
+            resumeId: roleResume.id,
+            baseSyncedAt: master.updatedAt,
+          },
+        };
+      });
+
+      if ('error' in outcome) return errorResult(outcome.error ?? 'Unknown error');
+      await notify('resumes', outcome.result.resumeId);
+      await notify('snapshots', jobId);
+      return jsonText(outcome.result);
     }
   );
 
@@ -888,7 +1034,7 @@ export function createStudioMcpServer(db: StudioDb, options: StudioMcpOptions = 
       },
     },
     async ({ jobId, label }) => {
-      const snap = await createAutoSnapshot(jobId, label.trim());
+      const snap = await withTransaction(db, () => createAutoSnapshot(jobId, label.trim()));
       if (!snap) return errorResult(`Job posting not found: ${jobId}`);
       await notify('snapshots', jobId);
       return jsonText(snap);
@@ -912,53 +1058,68 @@ export function createStudioMcpServer(db: StudioDb, options: StudioMcpOptions = 
       },
     },
     async ({ jobId, coverLetterId, title, company, bodyMarkdown, autoSnapshot }) => {
-      let targetClId = coverLetterId;
-      let targetJobId = jobId;
-
-      if (jobId) {
-        const [job] = await db.select().from(jobPostings).where(eq(jobPostings.id, jobId));
-        if (!job) return errorResult(`Job posting not found: ${jobId}`);
-        if (!job.coverLetterId) return errorResult(`Job posting ${jobId} has no linked cover letter.`);
-        targetClId = job.coverLetterId;
-      } else if (targetClId) {
-        const [linkedJob] = await db
-          .select()
-          .from(jobPostings)
-          .where(eq(jobPostings.coverLetterId, targetClId));
-        if (linkedJob) targetJobId = linkedJob.id;
-      } else {
+      if (jobId && coverLetterId) {
+        return errorResult('Provide either jobId or coverLetterId, not both.');
+      }
+      if (!jobId && !coverLetterId) {
         return errorResult('Provide either jobId or coverLetterId.');
       }
 
-      const [existing] = await db
-        .select()
-        .from(coverLetters)
-        .where(eq(coverLetters.id, targetClId!));
-      if (!existing) return errorResult(`Cover letter not found: ${targetClId}`);
+      const outcome = await withTransaction(db, async () => {
+        let targetClId = coverLetterId;
+        let targetJobId = jobId;
 
-      let backupSnapshot: { id: string; label: string; createdAt: string } | null = null;
-      if (autoSnapshot && targetJobId) {
-        backupSnapshot = await createAutoSnapshot(
-          targetJobId,
-          'Auto-backup before cover letter edit'
-        );
-      }
+        if (jobId) {
+          const [job] = await db.select().from(jobPostings).where(eq(jobPostings.id, jobId));
+          if (!job) return { error: `Job posting not found: ${jobId}` as const };
+          if (!job.coverLetterId) {
+            return { error: `Job posting ${jobId} has no linked cover letter.` as const };
+          }
+          targetClId = job.coverLetterId;
+        } else if (targetClId) {
+          const [linkedJob] = await db
+            .select()
+            .from(jobPostings)
+            .where(eq(jobPostings.coverLetterId, targetClId));
+          if (linkedJob) targetJobId = linkedJob.id;
+        }
 
-      const now = new Date().toISOString();
-      await db
-        .update(coverLetters)
-        .set({
-          title: title?.trim() ?? existing.title,
-          company: company !== undefined ? company.trim() : existing.company,
+        const [existing] = await db
+          .select()
+          .from(coverLetters)
+          .where(eq(coverLetters.id, targetClId!));
+        if (!existing) return { error: `Cover letter not found: ${targetClId}` as const };
+
+        let backupSnapshot: { id: string; label: string; createdAt: string } | null = null;
+        if (autoSnapshot && targetJobId) {
+          backupSnapshot = await createAutoSnapshot(
+            targetJobId,
+            'Auto-backup before cover letter edit'
+          );
+        }
+
+        const now = new Date().toISOString();
+        const updates: Partial<typeof coverLetters.$inferInsert> = {
           bodyMarkdown,
           updatedAt: now,
-        })
-        .where(eq(coverLetters.id, existing.id));
+        };
+        if (title !== undefined) updates.title = title.trim();
+        if (company !== undefined) updates.company = company.trim();
 
-      const [updated] = await db.select().from(coverLetters).where(eq(coverLetters.id, existing.id));
-      await notify('cover_letters', updated.id);
-      if (backupSnapshot && targetJobId) await notify('snapshots', targetJobId);
-      return jsonText({ ...updated, backupSnapshot });
+        await db.update(coverLetters).set(updates).where(eq(coverLetters.id, existing.id));
+        const [updated] = await db
+          .select()
+          .from(coverLetters)
+          .where(eq(coverLetters.id, existing.id));
+        return { updated, backupSnapshot, targetJobId };
+      });
+
+      if ('error' in outcome && outcome.error) return errorResult(outcome.error);
+      await notify('cover_letters', outcome.updated.id);
+      if (outcome.backupSnapshot && outcome.targetJobId) {
+        await notify('snapshots', outcome.targetJobId);
+      }
+      return jsonText({ ...outcome.updated, backupSnapshot: outcome.backupSnapshot });
     }
   );
 
@@ -1013,97 +1174,107 @@ export function createStudioMcpServer(db: StudioDb, options: StudioMcpOptions = 
       },
     },
     async (input) => {
-      const now = new Date().toISOString();
-      let resolvedCompanyId = input.companyId;
+      const outcome = await withTransaction(db, async () => {
+        const now = new Date().toISOString();
+        let resolvedCompanyId = input.companyId;
 
-      if (!resolvedCompanyId && input.jobId) {
-        const [job] = await db.select().from(jobPostings).where(eq(jobPostings.id, input.jobId));
-        if (!job) return errorResult(`Job posting not found: ${input.jobId}`);
-        resolvedCompanyId = job.companyId;
-      }
-
-      let contactId = input.contactId;
-      if (contactId) {
-        const [existing] = await db.select().from(contacts).where(eq(contacts.id, contactId));
-        if (!existing) return errorResult(`Contact not found: ${contactId}`);
-        await db
-          .update(contacts)
-          .set({
-            name: input.name !== undefined ? input.name.trim() : existing.name,
-            title: input.title !== undefined ? input.title.trim() : existing.title,
-            email: input.email !== undefined ? input.email.trim() : existing.email,
-            phone: input.phone !== undefined ? input.phone.trim() : existing.phone,
-            linkedin: input.linkedin !== undefined ? input.linkedin.trim() : existing.linkedin,
-            github: input.github !== undefined ? input.github.trim() : existing.github,
-            twitter: input.twitter !== undefined ? input.twitter.trim() : existing.twitter,
-            website: input.website !== undefined ? input.website.trim() : existing.website,
-            notes: input.notes !== undefined ? input.notes : existing.notes,
-            updatedAt: now,
-          })
-          .where(eq(contacts.id, contactId));
-      } else {
-        if (!input.name?.trim()) {
-          return errorResult('Provide name when creating a contact.');
+        // Validate jobId BEFORE creating or modifying any contact
+        if (input.jobId) {
+          const [job] = await db.select().from(jobPostings).where(eq(jobPostings.id, input.jobId));
+          if (!job) return { error: `Job posting not found: ${input.jobId}` as const };
+          if (!resolvedCompanyId) resolvedCompanyId = job.companyId;
         }
-        if (!resolvedCompanyId) {
-          return errorResult('Provide companyId (or jobId) when creating a contact.');
-        }
-        const [comp] = await db
-          .select()
-          .from(companies)
-          .where(eq(companies.id, resolvedCompanyId));
-        if (!comp) return errorResult(`Company not found: ${resolvedCompanyId}`);
 
-        contactId = crypto.randomUUID();
-        await db.insert(contacts).values({
-          id: contactId,
-          companyId: resolvedCompanyId,
-          name: input.name.trim(),
-          title: (input.title ?? '').trim(),
-          email: (input.email ?? '').trim(),
-          phone: (input.phone ?? '').trim(),
-          linkedin: (input.linkedin ?? '').trim(),
-          github: (input.github ?? '').trim(),
-          twitter: (input.twitter ?? '').trim(),
-          website: (input.website ?? '').trim(),
-          notes: input.notes ?? '',
-          createdAt: now,
-          updatedAt: now,
-        });
-      }
-
-      let linkedRelationship: ContactRelationship | null = null;
-      if (input.jobId) {
-        const [existingLink] = await db
-          .select()
-          .from(jobPostingContacts)
-          .where(
-            and(
-              eq(jobPostingContacts.jobPostingId, input.jobId),
-              eq(jobPostingContacts.contactId, contactId)
-            )
-          );
-        if (existingLink) {
+        let contactId = input.contactId;
+        if (contactId) {
+          const [existing] = await db.select().from(contacts).where(eq(contacts.id, contactId));
+          if (!existing) return { error: `Contact not found: ${contactId}` as const };
           await db
-            .update(jobPostingContacts)
-            .set({ relationship: input.relationship })
-            .where(eq(jobPostingContacts.id, existingLink.id));
+            .update(contacts)
+            .set({
+              name: input.name !== undefined ? input.name.trim() : existing.name,
+              title: input.title !== undefined ? input.title.trim() : existing.title,
+              email: input.email !== undefined ? input.email.trim() : existing.email,
+              phone: input.phone !== undefined ? input.phone.trim() : existing.phone,
+              linkedin: input.linkedin !== undefined ? input.linkedin.trim() : existing.linkedin,
+              github: input.github !== undefined ? input.github.trim() : existing.github,
+              twitter: input.twitter !== undefined ? input.twitter.trim() : existing.twitter,
+              website: input.website !== undefined ? input.website.trim() : existing.website,
+              notes: input.notes !== undefined ? input.notes : existing.notes,
+              updatedAt: now,
+            })
+            .where(eq(contacts.id, contactId));
         } else {
-          await db.insert(jobPostingContacts).values({
-            id: crypto.randomUUID(),
-            jobPostingId: input.jobId,
-            contactId,
-            relationship: input.relationship,
+          if (!input.name?.trim()) {
+            return { error: 'Provide name when creating a contact.' as const };
+          }
+          if (!resolvedCompanyId) {
+            return { error: 'Provide companyId (or jobId) when creating a contact.' as const };
+          }
+          const [comp] = await db
+            .select()
+            .from(companies)
+            .where(eq(companies.id, resolvedCompanyId));
+          if (!comp) return { error: `Company not found: ${resolvedCompanyId}` as const };
+
+          contactId = crypto.randomUUID();
+          await db.insert(contacts).values({
+            id: contactId,
+            companyId: resolvedCompanyId,
+            name: input.name.trim(),
+            title: (input.title ?? '').trim(),
+            email: (input.email ?? '').trim(),
+            phone: (input.phone ?? '').trim(),
+            linkedin: (input.linkedin ?? '').trim(),
+            github: (input.github ?? '').trim(),
+            twitter: (input.twitter ?? '').trim(),
+            website: (input.website ?? '').trim(),
+            notes: input.notes ?? '',
             createdAt: now,
+            updatedAt: now,
           });
         }
-        linkedRelationship = input.relationship;
-      }
 
-      const [saved] = await db.select().from(contacts).where(eq(contacts.id, contactId));
-      await notify('contacts', contactId);
+        let linkedRelationship: ContactRelationship | null = null;
+        if (input.jobId) {
+          const [existingLink] = await db
+            .select()
+            .from(jobPostingContacts)
+            .where(
+              and(
+                eq(jobPostingContacts.jobPostingId, input.jobId),
+                eq(jobPostingContacts.contactId, contactId)
+              )
+            );
+          if (existingLink) {
+            await db
+              .update(jobPostingContacts)
+              .set({ relationship: input.relationship })
+              .where(eq(jobPostingContacts.id, existingLink.id));
+          } else {
+            await db.insert(jobPostingContacts).values({
+              id: crypto.randomUUID(),
+              jobPostingId: input.jobId,
+              contactId,
+              relationship: input.relationship,
+              createdAt: now,
+            });
+          }
+          linkedRelationship = input.relationship;
+        }
+
+        const [saved] = await db.select().from(contacts).where(eq(contacts.id, contactId));
+        return { saved, linkedRelationship };
+      });
+
+      if ('error' in outcome && outcome.error) return errorResult(outcome.error);
+      await notify('contacts', outcome.saved.id);
       if (input.jobId) await notify('jobs', input.jobId);
-      return jsonText({ contact: saved, linkedJobId: input.jobId ?? null, relationship: linkedRelationship });
+      return jsonText({
+        contact: outcome.saved,
+        linkedJobId: input.jobId ?? null,
+        relationship: outcome.linkedRelationship,
+      });
     }
   );
 
@@ -1121,51 +1292,55 @@ export function createStudioMcpServer(db: StudioDb, options: StudioMcpOptions = 
       },
     },
     async ({ jobId, contactId, relationship, unlink }) => {
-      const [job] = await db.select().from(jobPostings).where(eq(jobPostings.id, jobId));
-      if (!job) return errorResult(`Job posting not found: ${jobId}`);
+      const outcome = await withTransaction(db, async () => {
+        const [job] = await db.select().from(jobPostings).where(eq(jobPostings.id, jobId));
+        if (!job) return { error: `Job posting not found: ${jobId}` as const };
 
-      if (unlink) {
-        await db
-          .delete(jobPostingContacts)
+        if (unlink) {
+          await db
+            .delete(jobPostingContacts)
+            .where(
+              and(
+                eq(jobPostingContacts.jobPostingId, jobId),
+                eq(jobPostingContacts.contactId, contactId)
+              )
+            );
+          return { result: { unlinked: true, jobId, contactId } };
+        }
+
+        const [contact] = await db.select().from(contacts).where(eq(contacts.id, contactId));
+        if (!contact) return { error: `Contact not found: ${contactId}` as const };
+
+        const [existing] = await db
+          .select()
+          .from(jobPostingContacts)
           .where(
             and(
               eq(jobPostingContacts.jobPostingId, jobId),
               eq(jobPostingContacts.contactId, contactId)
             )
           );
-        await notify('jobs', jobId);
-        return jsonText({ unlinked: true, jobId, contactId });
-      }
+        if (existing) {
+          await db
+            .update(jobPostingContacts)
+            .set({ relationship })
+            .where(eq(jobPostingContacts.id, existing.id));
+        } else {
+          await db.insert(jobPostingContacts).values({
+            id: crypto.randomUUID(),
+            jobPostingId: jobId,
+            contactId,
+            relationship,
+            createdAt: new Date().toISOString(),
+          });
+        }
 
-      const [contact] = await db.select().from(contacts).where(eq(contacts.id, contactId));
-      if (!contact) return errorResult(`Contact not found: ${contactId}`);
+        return { result: { linked: true, jobId, contactId, relationship } };
+      });
 
-      const [existing] = await db
-        .select()
-        .from(jobPostingContacts)
-        .where(
-          and(
-            eq(jobPostingContacts.jobPostingId, jobId),
-            eq(jobPostingContacts.contactId, contactId)
-          )
-        );
-      if (existing) {
-        await db
-          .update(jobPostingContacts)
-          .set({ relationship })
-          .where(eq(jobPostingContacts.id, existing.id));
-      } else {
-        await db.insert(jobPostingContacts).values({
-          id: crypto.randomUUID(),
-          jobPostingId: jobId,
-          contactId,
-          relationship,
-          createdAt: new Date().toISOString(),
-        });
-      }
-
-      await notify('jobs', jobId);
-      return jsonText({ linked: true, jobId, contactId, relationship });
+      if ('error' in outcome && outcome.error) return errorResult(outcome.error);
+      await notify('contacts', contactId);
+      return jsonText(outcome.result);
     }
   );
 
@@ -1183,33 +1358,57 @@ export function createStudioMcpServer(db: StudioDb, options: StudioMcpOptions = 
       },
     },
     async ({ targetType, targetId, letterIds }) => {
-      const allLetters = await db.select().from(recommendationLetters);
-      const validIds = new Set(allLetters.map((l) => l.id));
-      const uniqueValid = Array.from(new Set(letterIds)).filter((id) => validIds.has(id));
+      const outcome = await withTransaction(db, async () => {
+        // Validate target document exists BEFORE clearing any existing attachments
+        if (targetType === 'resume') {
+          const [doc] = await db.select().from(resumes).where(eq(resumes.id, targetId));
+          if (!doc) return { error: `Resume not found: ${targetId}` as const };
+        } else {
+          const [doc] = await db.select().from(coverLetters).where(eq(coverLetters.id, targetId));
+          if (!doc) return { error: `Cover letter not found: ${targetId}` as const };
+        }
 
-      await db
-        .delete(documentAttachments)
-        .where(
-          and(
-            eq(documentAttachments.targetType, targetType),
-            eq(documentAttachments.targetId, targetId)
-          )
-        );
+        const uniqueRequested = Array.from(new Set(letterIds));
+        if (uniqueRequested.length > 0) {
+          const allLetters = await db
+            .select({ id: recommendationLetters.id })
+            .from(recommendationLetters);
+          const validIds = new Set(allLetters.map((l) => l.id));
+          const unknown = uniqueRequested.filter((id) => !validIds.has(id));
+          if (unknown.length > 0) {
+            return {
+              error: `Unknown recommendation letter ID(s): ${unknown.join(', ')}` as const,
+            };
+          }
+        }
 
-      const now = new Date().toISOString();
-      for (let i = 0; i < uniqueValid.length; i++) {
-        await db.insert(documentAttachments).values({
-          id: crypto.randomUUID(),
-          targetType,
-          targetId,
-          letterId: uniqueValid[i],
-          position: i,
-          createdAt: now,
-        });
-      }
+        await db
+          .delete(documentAttachments)
+          .where(
+            and(
+              eq(documentAttachments.targetType, targetType),
+              eq(documentAttachments.targetId, targetId)
+            )
+          );
 
+        const now = new Date().toISOString();
+        for (let i = 0; i < uniqueRequested.length; i++) {
+          await db.insert(documentAttachments).values({
+            id: crypto.randomUUID(),
+            targetType,
+            targetId,
+            letterId: uniqueRequested[i],
+            position: i,
+            createdAt: now,
+          });
+        }
+
+        return { attachedLetterIds: uniqueRequested };
+      });
+
+      if ('error' in outcome && outcome.error) return errorResult(outcome.error);
       await notify('attachments', targetId);
-      return jsonText({ targetType, targetId, attachedLetterIds: uniqueValid });
+      return jsonText({ targetType, targetId, attachedLetterIds: outcome.attachedLetterIds });
     }
   );
 

@@ -358,8 +358,11 @@ export interface ResumeSnapshotRecord {
   label: string;
   data: ResumeData;
   config: ResumeConfig;
+  coverLetterTitle: string;
+  coverLetterCompany: string;
   coverLetterMarkdown: string;
   attachedLetterIds: string[];
+  coverLetterAttachedLetterIds: string[];
   createdAt: string;
 }
 

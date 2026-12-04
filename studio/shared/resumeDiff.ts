@@ -20,6 +20,18 @@ export function computeResumeDiffs(
     diffs.push({ area: 'Summary', detail: 'Customized overview paragraph for this role' });
   }
 
+  // Contact field changes
+  const contactFields = ['email', 'phone', 'linkedin', 'github', 'website'] as const;
+  const changedContact = contactFields.filter(
+    (f) => (roleData.contact[f] ?? '').trim() !== (masterData.contact[f] ?? '').trim()
+  );
+  if (changedContact.length > 0) {
+    diffs.push({
+      area: 'Contact',
+      detail: `Customized ${changedContact.join(', ')}`,
+    });
+  }
+
   if (
     roleConfig.accent_color.toLowerCase() !== masterConfig.accent_color.toLowerCase() ||
     roleConfig.muted_color.toLowerCase() !== masterConfig.muted_color.toLowerCase()
@@ -30,7 +42,55 @@ export function computeResumeDiffs(
     });
   }
 
-  // Experience visibility & content changes
+  // Layout/visibility config changes
+  const configToggleChecks: [string, boolean, boolean][] = [
+    ['summary section', Boolean(roleConfig.summary.hide), Boolean(masterConfig.summary.hide)],
+    ['experience section', Boolean(roleConfig.experience.hide), Boolean(masterConfig.experience.hide)],
+    ['projects section', Boolean(roleConfig.projects.hide), Boolean(masterConfig.projects.hide)],
+    ['skills section', Boolean(roleConfig.skills.hide), Boolean(masterConfig.skills.hide)],
+    ['education section', Boolean(roleConfig.education.hide), Boolean(masterConfig.education.hide)],
+    ['page marker', Boolean(roleConfig.page_marker.hide), Boolean(masterConfig.page_marker.hide)],
+    [
+      'experience overview',
+      Boolean(roleConfig.experience.hide_overview),
+      Boolean(masterConfig.experience.hide_overview),
+    ],
+    [
+      'experience location',
+      Boolean(roleConfig.experience.hide_location),
+      Boolean(masterConfig.experience.hide_location),
+    ],
+    [
+      'experience dates',
+      Boolean(roleConfig.experience.hide_date),
+      Boolean(masterConfig.experience.hide_date),
+    ],
+    [
+      'experience technologies',
+      Boolean(roleConfig.experience.hide_technologies),
+      Boolean(masterConfig.experience.hide_technologies),
+    ],
+  ];
+  const changedLayout = configToggleChecks
+    .filter(([, roleVal, masterVal]) => roleVal !== masterVal)
+    .map(([label, roleVal]) => `${roleVal ? 'hid' : 'showed'} ${label}`);
+  if (changedLayout.length > 0) {
+    diffs.push({
+      area: 'Layout',
+      detail: changedLayout.join(', '),
+    });
+  }
+
+  // Experience order, visibility & content changes
+  const masterExpOrder = masterData.experience.map((j) => j.company);
+  const roleExpOrder = roleData.experience.map((j) => j.company);
+  if (
+    masterExpOrder.length === roleExpOrder.length &&
+    masterExpOrder.some((name, idx) => roleExpOrder[idx] !== name) &&
+    [...masterExpOrder].sort().join('\0') === [...roleExpOrder].sort().join('\0')
+  ) {
+    diffs.push({ area: 'Experience', detail: 'Reordered experience entries' });
+  }
   const masterJobs = new Map(masterData.experience.map((j) => [j.company, j]));
   for (const job of roleData.experience) {
     const base = masterJobs.get(job.company);
@@ -48,7 +108,16 @@ export function computeResumeDiffs(
     }
   }
 
-  // Project visibility & content changes
+  // Project order, visibility & content changes
+  const masterProjOrder = masterData.projects.map((p) => p.name);
+  const roleProjOrder = roleData.projects.map((p) => p.name);
+  if (
+    masterProjOrder.length === roleProjOrder.length &&
+    masterProjOrder.some((name, idx) => roleProjOrder[idx] !== name) &&
+    [...masterProjOrder].sort().join('\0') === [...roleProjOrder].sort().join('\0')
+  ) {
+    diffs.push({ area: 'Projects', detail: 'Reordered project entries' });
+  }
   const masterProjects = new Map(masterData.projects.map((p) => [p.name, p]));
   for (const proj of roleData.projects) {
     const base = masterProjects.get(proj.name);

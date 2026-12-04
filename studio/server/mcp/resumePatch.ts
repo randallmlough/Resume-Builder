@@ -1,6 +1,13 @@
 import { z } from 'zod';
 import type { ResumeConfig, ResumeData } from '../../shared/schema.js';
 
+const HexColorSchema = z
+  .string()
+  .trim()
+  .regex(/^#?[0-9a-fA-F]{6}$/, 'Color must be a 6-digit hex value (e.g. "1f79c7" or "#1f79c7")');
+
+const NonEmptyTrimmedString = z.string().trim().min(1, 'Value cannot be empty or whitespace');
+
 export const ResumePatchOpSchema = z.discriminatedUnion('op', [
   z.object({
     op: z.literal('set_summary'),
@@ -17,50 +24,57 @@ export const ResumePatchOpSchema = z.discriminatedUnion('op', [
   z.object({
     op: z.literal('toggle_visibility'),
     section: z.enum(['experience', 'projects', 'education']),
-    name: z.string().min(1),
+    name: NonEmptyTrimmedString.optional(),
+    entryIndex: z.number().int().min(0).optional(),
     hide: z.boolean(),
   }),
   z.object({
     op: z.literal('update_bullet'),
     section: z.enum(['experience', 'projects']),
-    name: z.string().min(1),
-    roleTitle: z.string().optional(),
+    name: NonEmptyTrimmedString.optional(),
+    entryIndex: z.number().int().min(0).optional(),
+    roleTitle: NonEmptyTrimmedString.optional(),
+    positionIndex: z.number().int().min(0).optional(),
     bulletIndex: z.number().int().min(0),
-    text: z.string().min(1),
+    text: NonEmptyTrimmedString,
   }),
   z.object({
     op: z.literal('add_bullet'),
     section: z.enum(['experience', 'projects']),
-    name: z.string().min(1),
-    roleTitle: z.string().optional(),
-    text: z.string().min(1),
+    name: NonEmptyTrimmedString.optional(),
+    entryIndex: z.number().int().min(0).optional(),
+    roleTitle: NonEmptyTrimmedString.optional(),
+    positionIndex: z.number().int().min(0).optional(),
+    text: NonEmptyTrimmedString,
     index: z.number().int().min(0).optional(),
   }),
   z.object({
     op: z.literal('remove_bullet'),
     section: z.enum(['experience', 'projects']),
-    name: z.string().min(1),
-    roleTitle: z.string().optional(),
+    name: NonEmptyTrimmedString.optional(),
+    entryIndex: z.number().int().min(0).optional(),
+    roleTitle: NonEmptyTrimmedString.optional(),
+    positionIndex: z.number().int().min(0).optional(),
     bulletIndex: z.number().int().min(0),
   }),
   z.object({
     op: z.literal('reorder_section'),
     section: z.enum(['experience', 'projects']),
-    namesInOrder: z.array(z.string().min(1)).min(1),
+    namesInOrder: z.array(NonEmptyTrimmedString).min(1),
   }),
   z.object({
     op: z.literal('add_skills'),
-    category: z.string().min(1),
-    names: z.array(z.string().min(1)).min(1),
+    category: NonEmptyTrimmedString,
+    names: z.array(NonEmptyTrimmedString).min(1),
   }),
   z.object({
     op: z.literal('remove_skills'),
-    names: z.array(z.string().min(1)).min(1),
+    names: z.array(NonEmptyTrimmedString).min(1),
   }),
   z.object({
     op: z.literal('update_config'),
-    accent_color: z.string().optional(),
-    muted_color: z.string().optional(),
+    accent_color: HexColorSchema.optional(),
+    muted_color: HexColorSchema.optional(),
     hide_summary: z.boolean().optional(),
     hide_experience: z.boolean().optional(),
     hide_projects: z.boolean().optional(),
@@ -80,6 +94,99 @@ function matchesName(a: string, b: string): boolean {
   return a.trim().toLowerCase() === b.trim().toLowerCase();
 }
 
+function resolveEntry<T>(
+  items: T[],
+  getLabel: (item: T) => string,
+  name: string | undefined,
+  entryIndex: number | undefined,
+  kind: string
+): T {
+  if (entryIndex !== undefined) {
+    if (entryIndex < 0 || entryIndex >= items.length) {
+      throw new Error(
+        `${kind} entryIndex ${entryIndex} out of range (0..${Math.max(0, items.length - 1)})`
+      );
+    }
+    const item = items[entryIndex];
+    if (name !== undefined && !matchesName(getLabel(item), name)) {
+      throw new Error(
+        `${kind} entryIndex ${entryIndex} is "${getLabel(item)}", which does not match name "${name}"`
+      );
+    }
+    return item;
+  }
+
+  if (!name) {
+    throw new Error(`Specify either name or entryIndex to select a ${kind.toLowerCase()}.`);
+  }
+
+  const matchedIndices: number[] = [];
+  for (let i = 0; i < items.length; i++) {
+    if (matchesName(getLabel(items[i]), name)) {
+      matchedIndices.push(i);
+    }
+  }
+
+  if (matchedIndices.length === 0) {
+    throw new Error(`${kind} not found: "${name}"`);
+  }
+  if (matchedIndices.length > 1) {
+    throw new Error(
+      `Ambiguous ${kind.toLowerCase()} "${name}" matches multiple entries (indices ${matchedIndices.join(', ')}); pass entryIndex to disambiguate.`
+    );
+  }
+  return items[matchedIndices[0]];
+}
+
+function resolvePosition(
+  job: ResumeData['experience'][number],
+  roleTitle: string | undefined,
+  positionIndex: number | undefined
+): ResumeData['experience'][number]['positions'][number] {
+  if (positionIndex !== undefined) {
+    if (positionIndex < 0 || positionIndex >= job.positions.length) {
+      throw new Error(
+        `Position index ${positionIndex} out of range (0..${Math.max(0, job.positions.length - 1)}) at "${job.company}"`
+      );
+    }
+    const pos = job.positions[positionIndex];
+    if (roleTitle !== undefined && !matchesName(pos.title, roleTitle)) {
+      throw new Error(
+        `Position index ${positionIndex} at "${job.company}" is "${pos.title}", not "${roleTitle}"`
+      );
+    }
+    return pos;
+  }
+
+  if (roleTitle !== undefined) {
+    const matchedIndices: number[] = [];
+    for (let i = 0; i < job.positions.length; i++) {
+      if (matchesName(job.positions[i].title, roleTitle)) {
+        matchedIndices.push(i);
+      }
+    }
+    if (matchedIndices.length === 0) {
+      throw new Error(`Position "${roleTitle}" not found at "${job.company}"`);
+    }
+    if (matchedIndices.length > 1) {
+      throw new Error(
+        `Ambiguous position "${roleTitle}" at "${job.company}" matches indices ${matchedIndices.join(', ')}; pass positionIndex to disambiguate.`
+      );
+    }
+    return job.positions[matchedIndices[0]];
+  }
+
+  if (job.positions.length === 0) {
+    throw new Error(`No positions found at "${job.company}"`);
+  }
+  if (job.positions.length > 1) {
+    throw new Error(
+      `"${job.company}" has ${job.positions.length} positions; specify roleTitle or positionIndex to disambiguate.`
+    );
+  }
+  return job.positions[0];
+}
+
 export function applyResumePatches(
   data: ResumeData,
   config: ResumeConfig,
@@ -89,7 +196,9 @@ export function applyResumePatches(
   const nextConfig: ResumeConfig = structuredClone(config);
   const applied: string[] = [];
 
-  for (const op of operations) {
+  for (const rawOp of operations) {
+    const op = ResumePatchOpSchema.parse(rawOp);
+
     switch (op.op) {
       case 'set_summary': {
         nextData.summary = op.summary;
@@ -109,18 +218,33 @@ export function applyResumePatches(
 
       case 'toggle_visibility': {
         if (op.section === 'experience') {
-          const job = nextData.experience.find((j) => matchesName(j.company, op.name));
-          if (!job) throw new Error(`Experience company not found: "${op.name}"`);
+          const job = resolveEntry(
+            nextData.experience,
+            (j) => j.company,
+            op.name,
+            op.entryIndex,
+            'Experience company'
+          );
           job.hide = op.hide;
           applied.push(`${op.hide ? 'Hid' : 'Showed'} experience "${job.company}"`);
         } else if (op.section === 'projects') {
-          const proj = nextData.projects.find((p) => matchesName(p.name, op.name));
-          if (!proj) throw new Error(`Project not found: "${op.name}"`);
+          const proj = resolveEntry(
+            nextData.projects,
+            (p) => p.name,
+            op.name,
+            op.entryIndex,
+            'Project'
+          );
           proj.hide = op.hide;
           applied.push(`${op.hide ? 'Hid' : 'Showed'} project "${proj.name}"`);
         } else {
-          const edu = nextData.education.find((e) => matchesName(e.institution, op.name));
-          if (!edu) throw new Error(`Education institution not found: "${op.name}"`);
+          const edu = resolveEntry(
+            nextData.education,
+            (e) => e.institution,
+            op.name,
+            op.entryIndex,
+            'Education institution'
+          );
           edu.hide = op.hide;
           applied.push(`${op.hide ? 'Hid' : 'Showed'} education "${edu.institution}"`);
         }
@@ -129,12 +253,14 @@ export function applyResumePatches(
 
       case 'update_bullet': {
         if (op.section === 'experience') {
-          const job = nextData.experience.find((j) => matchesName(j.company, op.name));
-          if (!job) throw new Error(`Experience company not found: "${op.name}"`);
-          const pos = op.roleTitle
-            ? job.positions.find((p) => matchesName(p.title, op.roleTitle!))
-            : job.positions[0];
-          if (!pos) throw new Error(`Position "${op.roleTitle ?? '(first)'}" not found at "${job.company}"`);
+          const job = resolveEntry(
+            nextData.experience,
+            (j) => j.company,
+            op.name,
+            op.entryIndex,
+            'Experience company'
+          );
+          const pos = resolvePosition(job, op.roleTitle, op.positionIndex);
           if (op.bulletIndex >= pos.responsibilities.length) {
             throw new Error(
               `Bullet index ${op.bulletIndex} out of range (0..${pos.responsibilities.length - 1}) for "${job.company} / ${pos.title}"`
@@ -143,8 +269,13 @@ export function applyResumePatches(
           pos.responsibilities[op.bulletIndex] = op.text;
           applied.push(`Updated bullet #${op.bulletIndex} at "${job.company} — ${pos.title}"`);
         } else {
-          const proj = nextData.projects.find((p) => matchesName(p.name, op.name));
-          if (!proj) throw new Error(`Project not found: "${op.name}"`);
+          const proj = resolveEntry(
+            nextData.projects,
+            (p) => p.name,
+            op.name,
+            op.entryIndex,
+            'Project'
+          );
           const items = proj.items ?? [];
           if (op.bulletIndex >= items.length) {
             throw new Error(
@@ -160,18 +291,28 @@ export function applyResumePatches(
 
       case 'add_bullet': {
         if (op.section === 'experience') {
-          const job = nextData.experience.find((j) => matchesName(j.company, op.name));
-          if (!job) throw new Error(`Experience company not found: "${op.name}"`);
-          const pos = op.roleTitle
-            ? job.positions.find((p) => matchesName(p.title, op.roleTitle!))
-            : job.positions[0];
-          if (!pos) throw new Error(`Position "${op.roleTitle ?? '(first)'}" not found at "${job.company}"`);
-          const idx = op.index !== undefined ? Math.min(op.index, pos.responsibilities.length) : pos.responsibilities.length;
+          const job = resolveEntry(
+            nextData.experience,
+            (j) => j.company,
+            op.name,
+            op.entryIndex,
+            'Experience company'
+          );
+          const pos = resolvePosition(job, op.roleTitle, op.positionIndex);
+          const idx =
+            op.index !== undefined
+              ? Math.min(op.index, pos.responsibilities.length)
+              : pos.responsibilities.length;
           pos.responsibilities.splice(idx, 0, op.text);
           applied.push(`Added bullet at index ${idx} for "${job.company} — ${pos.title}"`);
         } else {
-          const proj = nextData.projects.find((p) => matchesName(p.name, op.name));
-          if (!proj) throw new Error(`Project not found: "${op.name}"`);
+          const proj = resolveEntry(
+            nextData.projects,
+            (p) => p.name,
+            op.name,
+            op.entryIndex,
+            'Project'
+          );
           const items = proj.items ?? [];
           const idx = op.index !== undefined ? Math.min(op.index, items.length) : items.length;
           items.splice(idx, 0, op.text);
@@ -183,20 +324,27 @@ export function applyResumePatches(
 
       case 'remove_bullet': {
         if (op.section === 'experience') {
-          const job = nextData.experience.find((j) => matchesName(j.company, op.name));
-          if (!job) throw new Error(`Experience company not found: "${op.name}"`);
-          const pos = op.roleTitle
-            ? job.positions.find((p) => matchesName(p.title, op.roleTitle!))
-            : job.positions[0];
-          if (!pos) throw new Error(`Position "${op.roleTitle ?? '(first)'}" not found at "${job.company}"`);
+          const job = resolveEntry(
+            nextData.experience,
+            (j) => j.company,
+            op.name,
+            op.entryIndex,
+            'Experience company'
+          );
+          const pos = resolvePosition(job, op.roleTitle, op.positionIndex);
           if (op.bulletIndex >= pos.responsibilities.length) {
             throw new Error(`Bullet index ${op.bulletIndex} out of range`);
           }
           pos.responsibilities.splice(op.bulletIndex, 1);
           applied.push(`Removed bullet #${op.bulletIndex} from "${job.company} — ${pos.title}"`);
         } else {
-          const proj = nextData.projects.find((p) => matchesName(p.name, op.name));
-          if (!proj) throw new Error(`Project not found: "${op.name}"`);
+          const proj = resolveEntry(
+            nextData.projects,
+            (p) => p.name,
+            op.name,
+            op.entryIndex,
+            'Project'
+          );
           const items = proj.items ?? [];
           if (op.bulletIndex >= items.length) {
             throw new Error(`Bullet index ${op.bulletIndex} out of range`);
@@ -214,7 +362,10 @@ export function applyResumePatches(
           const remaining = [...nextData.experience];
           for (const targetName of op.namesInOrder) {
             const idx = remaining.findIndex((j) => matchesName(j.company, targetName));
-            if (idx !== -1) ordered.push(...remaining.splice(idx, 1));
+            if (idx === -1) {
+              throw new Error(`Experience company not found for reorder: "${targetName}"`);
+            }
+            ordered.push(...remaining.splice(idx, 1));
           }
           nextData.experience = [...ordered, ...remaining];
           applied.push(`Reordered experience (${op.namesInOrder.join(', ')})`);
@@ -223,7 +374,10 @@ export function applyResumePatches(
           const remaining = [...nextData.projects];
           for (const targetName of op.namesInOrder) {
             const idx = remaining.findIndex((p) => matchesName(p.name, targetName));
-            if (idx !== -1) ordered.push(...remaining.splice(idx, 1));
+            if (idx === -1) {
+              throw new Error(`Project not found for reorder: "${targetName}"`);
+            }
+            ordered.push(...remaining.splice(idx, 1));
           }
           nextData.projects = [...ordered, ...remaining];
           applied.push(`Reordered projects (${op.namesInOrder.join(', ')})`);
@@ -233,14 +387,17 @@ export function applyResumePatches(
 
       case 'add_skills': {
         const existingLower = new Set(
-          nextData.skills.map((s) => `${(s.category || 'Other').toLowerCase()}::${s.name.toLowerCase()}`)
+          nextData.skills.map(
+            (s) => `${(s.category || 'Other').toLowerCase()}::${s.name.toLowerCase()}`
+          )
         );
         let added = 0;
         for (const name of op.names) {
-          const key = `${op.category.toLowerCase()}::${name.trim().toLowerCase()}`;
+          const cleanName = name.trim();
+          const key = `${op.category.toLowerCase()}::${cleanName.toLowerCase()}`;
           if (!existingLower.has(key)) {
             nextData.skills.push({
-              name: name.trim(),
+              name: cleanName,
               category: op.category,
               level: 'Advanced',
               years: '',

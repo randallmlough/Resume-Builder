@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_CONFIG, ResumeDataSchema } from '../../shared/schema.js';
+import { computeResumeDiffs } from '../../shared/resumeDiff.js';
 import { applyResumePatches } from './resumePatch.js';
 
 describe('applyResumePatches', () => {
@@ -9,74 +10,137 @@ describe('applyResumePatches', () => {
     summary: 'Original summary',
     experience: [
       {
-        company: 'Duckbill',
+        company: 'Northwind Labs',
         hide: false,
         positions: [
           {
             title: 'Senior Software Engineer',
-            startDate: 'Oct 2025',
-            endDate: 'Jul 2026',
+            startDate: 'Oct 2023',
+            endDate: 'Present',
             responsibilities: ['Bullet A', 'Bullet B'],
           },
         ],
       },
       {
-        company: 'Beam',
+        company: 'Contoso Cloud',
         hide: false,
         positions: [
           {
             title: 'Software Engineer',
             startDate: 'Jun 2021',
-            endDate: 'Mar 2023',
-            responsibilities: ['Beam bullet'],
+            endDate: 'Sep 2023',
+            responsibilities: ['Old bullet'],
           },
         ],
       },
     ],
     projects: [
-      { name: 'Camelot', hide: false, items: ['SwiftUI app'] },
-      { name: "Don't Forget", hide: true, items: ['Offline PowerSync'] },
+      { name: 'Alpha', hide: false, items: ['Built Alpha'] },
+      { name: 'Beta', hide: false, items: ['Built Beta'] },
     ],
-    education: [{ institution: 'University of Arizona', degree: 'BS', startDate: '2009', endDate: '2012', hide: false }],
     skills: [{ name: 'TypeScript', category: 'Programming Languages' }],
+    education: [{ institution: 'State University', hide: false }],
   });
 
-  it('applies multiple surgical edits without clobbering unrelated fields', () => {
-    const res = applyResumePatches(baseData, DEFAULT_CONFIG, [
-      { op: 'set_summary', summary: 'Tailored AI Engineer summary' },
-      { op: 'toggle_visibility', section: 'experience', name: 'Beam', hide: true },
-      { op: 'toggle_visibility', section: 'projects', name: "Don't Forget", hide: false },
-      { op: 'update_bullet', section: 'experience', name: 'Duckbill', bulletIndex: 0, text: 'Rebuilt AI agent UI' },
-      { op: 'add_bullet', section: 'projects', name: "Don't Forget", text: 'Added E2E tests', index: 0 },
-      { op: 'reorder_section', section: 'projects', namesInOrder: ["Don't Forget", 'Camelot'] },
-      { op: 'add_skills', category: 'AI & Developer Productivity', names: ['MCP', 'Playwright'] },
-      { op: 'update_config', accent_color: '#1f6f54', hide_experience_technologies: false },
+  it('applies multiple surgical edits without mutating the input object', () => {
+    const { data, config, applied } = applyResumePatches(baseData, DEFAULT_CONFIG, [
+      { op: 'set_summary', summary: 'Tailored Staff Engineer summary' },
+      {
+        op: 'update_bullet',
+        section: 'experience',
+        name: 'Northwind Labs',
+        bulletIndex: 0,
+        text: 'Led high-scale TypeScript platform rewrite',
+      },
+      {
+        op: 'add_bullet',
+        section: 'projects',
+        name: 'Alpha',
+        text: 'Added WASM preview engine',
+        index: 0,
+      },
+      { op: 'toggle_visibility', section: 'experience', name: 'Contoso Cloud', hide: true },
+      { op: 'reorder_section', section: 'projects', namesInOrder: ['Beta', 'Alpha'] },
+      { op: 'add_skills', category: 'Programming Languages', names: ['Rust', 'TypeScript'] },
+      { op: 'update_config', accent_color: '#1d3557', hide_education: true },
     ]);
 
-    expect(res.data.summary).toBe('Tailored AI Engineer summary');
-    expect(res.data.experience[1].hide).toBe(true);
-    expect(res.data.experience[0].positions[0].responsibilities[0]).toBe('Rebuilt AI agent UI');
-    expect(res.data.experience[0].positions[0].responsibilities[1]).toBe('Bullet B');
-    expect(res.data.projects[0].name).toBe("Don't Forget");
-    expect(res.data.projects[0].hide).toBe(false);
-    expect(res.data.projects[0].items).toEqual(['Added E2E tests', 'Offline PowerSync']);
-    expect(res.data.skills.map((s) => s.name)).toEqual(['TypeScript', 'MCP', 'Playwright']);
-    expect(res.config.accent_color).toBe('1f6f54');
-    expect(res.config.experience.hide_technologies).toBe(false);
-    expect(res.applied.length).toBe(8);
+    expect(baseData.summary).toBe('Original summary');
+    expect(data.summary).toBe('Tailored Staff Engineer summary');
+    expect(data.experience[0].positions[0].responsibilities[0]).toBe(
+      'Led high-scale TypeScript platform rewrite'
+    );
+    expect(data.experience[1].hide).toBe(true);
+    expect(data.projects.map((p) => p.name)).toEqual(['Beta', 'Alpha']);
+    expect(data.projects[1].items[0]).toBe('Added WASM preview engine');
+    expect(data.skills.map((s) => s.name)).toEqual(['TypeScript', 'Rust']);
+    expect(config.accent_color).toBe('1d3557');
+    expect(config.education.hide).toBe(true);
+    expect(applied.length).toBe(7);
+
+    // computeResumeDiffs reports layout, reorder, and contact diffs accurately
+    const withContact = applyResumePatches(data, config, [
+      { op: 'update_contact', website: 'https://tailored.example.com' },
+    ]);
+    const diffs = computeResumeDiffs(baseData, DEFAULT_CONFIG, withContact.data, withContact.config);
+    expect(diffs.some((d) => d.area === 'Contact')).toBe(true);
+    expect(diffs.some((d) => d.area === 'Layout')).toBe(true);
+    expect(diffs.some((d) => d.area === 'Projects' && d.detail.includes('Reordered'))).toBe(true);
   });
 
-  it('throws clear errors on unknown company or out-of-range bullet index', () => {
+  it('rejects out-of-range bullets, unknown entities, invalid colors, whitespace skills, unknown reorder names, and ambiguous targets', () => {
     expect(() =>
       applyResumePatches(baseData, DEFAULT_CONFIG, [
-        { op: 'update_bullet', section: 'experience', name: 'NoSuchCo', bulletIndex: 0, text: 'x' },
+        { op: 'update_bullet', section: 'experience', name: 'Missing Co', bulletIndex: 0, text: 'x' },
       ])
     ).toThrow(/not found/i);
 
     expect(() =>
       applyResumePatches(baseData, DEFAULT_CONFIG, [
-        { op: 'update_bullet', section: 'experience', name: 'Duckbill', bulletIndex: 9, text: 'x' },
+        { op: 'update_bullet', section: 'experience', name: 'Northwind Labs', bulletIndex: 9, text: 'x' },
       ])
     ).toThrow(/out of range/i);
+
+    expect(() =>
+      applyResumePatches(baseData, DEFAULT_CONFIG, [
+        { op: 'update_config', accent_color: 'orange' },
+      ])
+    ).toThrow(/hex/i);
+
+    expect(() =>
+      applyResumePatches(baseData, DEFAULT_CONFIG, [
+        { op: 'add_skills', category: 'Frontend', names: ['   '] },
+      ])
+    ).toThrow(/empty/i);
+
+    expect(() =>
+      applyResumePatches(baseData, DEFAULT_CONFIG, [
+        { op: 'reorder_section', section: 'experience', namesInOrder: ['Nonexistent Co'] },
+      ])
+    ).toThrow(/not found/i);
+
+    // Ambiguous duplicate employer name requires entryIndex
+    const duplicateData = ResumeDataSchema.parse({
+      ...baseData,
+      experience: [
+        ...baseData.experience,
+        {
+          company: 'Northwind Labs',
+          hide: false,
+          positions: [{ title: 'Intern', startDate: 'Jun 2020', endDate: 'Aug 2020', responsibilities: ['Intern work'] }],
+        },
+      ],
+    });
+    expect(() =>
+      applyResumePatches(duplicateData, DEFAULT_CONFIG, [
+        { op: 'toggle_visibility', section: 'experience', name: 'Northwind Labs', hide: true },
+      ])
+    ).toThrow(/Ambiguous/i);
+
+    const disambiguated = applyResumePatches(duplicateData, DEFAULT_CONFIG, [
+      { op: 'toggle_visibility', section: 'experience', name: 'Northwind Labs', entryIndex: 2, hide: true },
+    ]);
+    expect(disambiguated.data.experience[0].hide).toBe(false);
+    expect(disambiguated.data.experience[2].hide).toBe(true);
   });
 });
