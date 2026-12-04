@@ -1441,6 +1441,12 @@ export function createApp(db: StudioDb, options: CreateAppOptions = {}) {
     });
 
     if (outcome.status === 404) return c.json({ error: outcome.error }, 404);
+    eventBus.emit('resumes', outcome.resume.id, 'http');
+    eventBus.emit('attachments', outcome.resume.id, 'http');
+    if (outcome.coverLetter) {
+      eventBus.emit('cover_letters', outcome.coverLetter.id, 'http');
+      eventBus.emit('attachments', outcome.coverLetter.id, 'http');
+    }
     return c.json({
       resume: outcome.resume,
       coverLetter: outcome.coverLetter,

@@ -888,9 +888,18 @@ export function App() {
     await api.deleteContact(contactId);
     setContacts((prev) => prev.filter((c) => c.id !== contactId));
     setRoleContacts((prev) => prev.filter((rc) => rc.id !== contactId));
-    // Refresh jobs to keep contactCount accurate across all roles
+    // Refresh jobs to keep contactCount accurate across all roles without clobbering dirty drafts
     const refreshedJobs = await api.listJobs();
-    setJobs(refreshedJobs);
+    setJobs((prev) => {
+      const prevById = new Map(prev.map((j) => [j.id, j]));
+      return refreshedJobs.map((j) => {
+        if (dirtyRecordsRef.current.jobs.has(j.id) && prevById.has(j.id)) {
+          return { ...prevById.get(j.id)!, contactCount: j.contactCount };
+        }
+        serverUpdatedAtRef.current.jobs.set(j.id, j.updatedAt);
+        return j;
+      });
+    });
   };
 
   const handleLinkJobContact = async (
@@ -938,6 +947,8 @@ export function App() {
     setJobs((prev) => prev.map((j) => (j.id === jobId ? { ...j, stage } : j)));
     try {
       const updated = await api.updateJob(jobId, { stage });
+      serverUpdatedAtRef.current.jobs.set(updated.id, updated.updatedAt);
+      dirtyRecordsRef.current.jobs.delete(updated.id);
       setJobs((prev) => prev.map((j) => (j.id === updated.id ? updated : j)));
     } catch {
       setSaveStatus('error');
@@ -994,7 +1005,10 @@ export function App() {
     setSyncingMaster(true);
     try {
       const synced = await api.syncJobFromMaster(activeJob.id, preserveCustomSummary);
+      serverUpdatedAtRef.current.resumes.set(synced.id, synced.updatedAt);
+      dirtyRecordsRef.current.resumes.delete(synced.id);
       setResumes((prev) => prev.map((r) => (r.id === synced.id ? synced : r)));
+      setSyncConflict((prev) => (prev?.kind === 'resume' && prev.id === synced.id ? null : prev));
     } finally {
       setSyncingMaster(false);
     }
@@ -1012,11 +1026,43 @@ export function App() {
   const handleRestoreSnapshot = async (snapshotId: string) => {
     if (!activeJob) return;
     const restored = await api.restoreSnapshot(activeJob.id, snapshotId);
+    serverUpdatedAtRef.current.resumes.set(restored.resume.id, restored.resume.updatedAt);
+    dirtyRecordsRef.current.resumes.delete(restored.resume.id);
     setResumes((prev) => prev.map((r) => (r.id === restored.resume.id ? restored.resume : r)));
     if (restored.coverLetter) {
+      serverUpdatedAtRef.current.letters.set(
+        restored.coverLetter.id,
+        restored.coverLetter.updatedAt
+      );
+      dirtyRecordsRef.current.letters.delete(restored.coverLetter.id);
       setLetters((prev) =>
         prev.map((l) => (l.id === restored.coverLetter!.id ? restored.coverLetter! : l))
       );
+    }
+    setSyncConflict((prev) =>
+      prev &&
+      ((prev.kind === 'resume' && prev.id === restored.resume.id) ||
+        (prev.kind === 'letter' && restored.coverLetter && prev.id === restored.coverLetter.id))
+        ? null
+        : prev
+    );
+
+    // Reload restored attachment lists immediately so UI & PDF export match the snapshot
+    const [restoredResumeAtts, restoredCoverAtts] = await Promise.all([
+      api.listAttachments('resume', restored.resume.id),
+      restored.coverLetter
+        ? api.listAttachments('cover_letter', restored.coverLetter.id)
+        : Promise.resolve(null),
+    ]);
+    if (liveSyncRefs.current.activeResumeId === restored.resume.id) {
+      setResumeAttachments(restoredResumeAtts);
+    }
+    if (
+      restored.coverLetter &&
+      restoredCoverAtts &&
+      liveSyncRefs.current.activeLetterId === restored.coverLetter.id
+    ) {
+      setCoverLetterAttachments(restoredCoverAtts);
     }
   };
 
@@ -1040,9 +1086,13 @@ export function App() {
         config: imported.config,
       });
       await api.deleteResume(imported.id);
+      serverUpdatedAtRef.current.resumes.set(updated.id, updated.updatedAt);
+      dirtyRecordsRef.current.resumes.delete(updated.id);
       setResumes((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+      setSyncConflict((prev) => (prev?.kind === 'resume' && prev.id === updated.id ? null : prev));
       setView('master');
     } else {
+      serverUpdatedAtRef.current.resumes.set(imported.id, imported.updatedAt);
       setResumes((prev) => [imported, ...prev]);
     }
   };
@@ -1109,6 +1159,7 @@ export function App() {
         ? `Dear ${companyName} Hiring Team,\n\nI am excited to apply for this role.\n\nBest regards,\n\n${activeResume.data.name}`
         : `Dear {{company}} Hiring Team,\n\nI am excited to apply for the **{{role}}** role at **{{company}}**.\n\nBest regards,\n\n${activeResume.data.name}`,
     });
+    serverUpdatedAtRef.current.letters.set(created.id, created.updatedAt);
     setLetters((prev) => [created, ...prev]);
     setActiveMasterLetterId(created.id);
     setCoverLetterTab('write');
@@ -1122,6 +1173,7 @@ export function App() {
       company: '',
       bodyMarkdown,
     });
+    serverUpdatedAtRef.current.letters.set(created.id, created.updatedAt);
     setLetters((prev) => [created, ...prev]);
     setActiveMasterLetterId(created.id);
   };
