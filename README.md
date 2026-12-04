@@ -5,7 +5,7 @@ A local web application for tailoring resumes, writing cover letters, managing r
 ## Features
 
 - **Live Typst WASM Preview & PDF Export**: Real-time resume and cover letter typesetting in the browser using bundled Merriweather and Merriweather Sans fonts (`studio/templates/`).
-- **Master Resume & Role-Specific Tailoring**: Manage a master profile seeded from `resume.json` and `config.yml`, fork tailored resumes per job posting, sync updates from master, and freeze immutable snapshots.
+- **Master Resume & Role-Specific Tailoring**: Manage a master profile (seeded with a starter template or an optional local `resume.json` and `config.yml`), fork tailored resumes per job posting, sync updates from master, and freeze immutable snapshots.
 - **Visual, JSON & WYSIWYG Editors**: Edit resume data via structured forms or a CodeMirror JSON editor, customize styling/section visibility, and draft cover letters with a Tiptap WYSIWYG editor.
 - **Recommendation Letter Attachments**: Upload PDF or image recommendation letters, attach and reorder them on resumes or cover letters, and merge them into exported PDFs.
 - **Job Pipeline & Contacts CRM**: Organize companies, multi-role job postings on a Kanban board, and company/role contacts.
@@ -35,7 +35,7 @@ A local web application for tailoring resumes, writing cover letters, managing r
 - Web UI (Vite): `http://localhost:5173`
 - API server (Hono): `http://localhost:8787`
 
-On first start with an empty database, the server seeds a **Master Resume** and sample cover letter from the root `resume.json` and `config.yml` (applying `PHONE_NUMBER` and `EMAIL` from `.env` or environment variables when those fields are empty or `"REDACTED"`).
+On first start with an empty database, the server seeds a starter **Master Resume** and sample cover letter using `config.yml` (or your own gitignored local `resume.json` at the repo root if present, applying `PHONE_NUMBER` and `EMAIL` from `.env` or environment variables when those fields are empty or `"REDACTED"`). You can also import or export `resume.json` directly from the UI.
 
 ## Scripts (`studio/`)
 
@@ -62,8 +62,7 @@ pnpm test         # Run Vitest suite
 
 ```text
 .
-├── resume.json          # Default master resume data for seeding / repo import
-├── resume.schema.json   # JSON Schema for resume.json validation & editor autocomplete
+├── resume.schema.json   # JSON Schema for optional local resume.json validation & autocomplete
 ├── config.yml           # Default visual & section-visibility config for seeding
 ├── .env.example         # Example contact override environment variables
 └── studio/

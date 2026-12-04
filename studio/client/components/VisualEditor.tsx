@@ -165,7 +165,7 @@ export function VisualEditor({ data, onChange }: VisualEditorProps) {
               value={data.name}
               onChange={(e) => onChange({ ...data, name: e.target.value })}
               className={inputCls}
-              placeholder="Randall Lough"
+              placeholder="Your Name"
             />
           </div>
           <div className="grid grid-cols-2 gap-3">

@@ -18,11 +18,11 @@ async function makeSamplePdf(pageCount: number, label: string): Promise<Uint8Arr
 }
 
 describe('Resume Studio API (Hono + Drizzle + SQLite)', () => {
-  it('seeds from parent repo resume.json & config.yml and supports full CRUD + clone', async () => {
+  it('seeds starter resume & config and supports full CRUD + clone', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-test-'));
     const { db, sqlite } = createDatabase(':memory:');
-    await seedIfEmpty(db);
-    const app = createApp(db, { uploadsDir: tmpDir });
+    await seedIfEmpty(db, tmpDir);
+    const app = createApp(db, { uploadsDir: tmpDir, repoRoot: tmpDir });
 
     try {
       // Health check
@@ -34,7 +34,7 @@ describe('Resume Studio API (Hono + Drizzle + SQLite)', () => {
       expect(listRes.status).toBe(200);
       const list = await listRes.json();
       expect(list.length).toBe(1);
-      expect(list[0].data.name).toBe('Randall Lough');
+      expect(list[0].data.name).toBe('Your Name');
       expect(list[0].config.accent_color).toBe('1f79c7');
       expect(list[0].data.experience.length).toBeGreaterThan(0);
 
@@ -98,8 +98,8 @@ describe('Resume Studio API (Hono + Drizzle + SQLite)', () => {
   it('uploads PDF & image recommendation letters, attaches/reorders on resume & cover letter, clones attachments, and cleans up files', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-rec-test-'));
     const { db, sqlite } = createDatabase(':memory:');
-    await seedIfEmpty(db);
-    const app = createApp(db, { uploadsDir: tmpDir });
+    await seedIfEmpty(db, tmpDir);
+    const app = createApp(db, { uploadsDir: tmpDir, repoRoot: tmpDir });
 
     try {
       const [resume] = await (await app.request('/api/resumes')).json();
@@ -196,8 +196,8 @@ describe('Resume Studio API (Hono + Drizzle + SQLite)', () => {
   it('supports multiple job postings per company, per-role resumes/links, Master sync, and frozen snapshots', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-jobs-test-'));
     const { db, sqlite } = createDatabase(':memory:');
-    await seedIfEmpty(db);
-    const app = createApp(db, { uploadsDir: tmpDir });
+    await seedIfEmpty(db, tmpDir);
+    const app = createApp(db, { uploadsDir: tmpDir, repoRoot: tmpDir });
 
     try {
       const [master] = await (await app.request('/api/resumes')).json();
@@ -275,12 +275,12 @@ describe('Resume Studio API (Hono + Drizzle + SQLite)', () => {
       expect(movedJob.stage).toBe('applied');
       expect(movedJob.appliedAt).toBeTruthy();
 
-      // Tailor Frontend role's summary + hide Beam, then freeze a snapshot
+      // Tailor Frontend role's summary + hide Contoso Cloud, then freeze a snapshot
       const tailoredData = {
         ...feBundle.resume.data,
         summary: 'Frontend specialist focused on Stripe Checkout.',
         experience: feBundle.resume.data.experience.map((j: { company: string; hide?: boolean }) =>
-          j.company === 'Beam' ? { ...j, hide: true } : j
+          j.company === 'Contoso Cloud' ? { ...j, hide: true } : j
         ),
       };
       await app.request(`/api/resumes/${feBundle.resume.id}`, {
@@ -298,11 +298,11 @@ describe('Resume Studio API (Hono + Drizzle + SQLite)', () => {
       const snap = await snapRes.json();
       expect(snap.label).toBe('v1 · Submitted to Stripe');
 
-      // Update Master Resume's Duckbill bullet, then sync into Frontend role
+      // Update Master Resume's Northwind Labs bullet, then sync into Frontend role
       const updatedMasterData = {
         ...master.data,
         experience: master.data.experience.map((j: { company: string; positions: { responsibilities: string[] }[] }) =>
-          j.company === 'Duckbill'
+          j.company === 'Northwind Labs'
             ? {
                 ...j,
                 positions: j.positions.map((p, idx) =>
@@ -325,13 +325,13 @@ describe('Resume Studio API (Hono + Drizzle + SQLite)', () => {
       });
       expect(syncRes.status).toBe(200);
       const syncedResume = await syncRes.json();
-      // Preserved custom summary & hidden Beam while pulling updated Duckbill bullet
+      // Preserved custom summary & hidden Contoso Cloud while pulling updated Northwind Labs bullet
       expect(syncedResume.data.summary).toBe('Frontend specialist focused on Stripe Checkout.');
       expect(
-        syncedResume.data.experience.find((j: { company: string }) => j.company === 'Beam').hide
+        syncedResume.data.experience.find((j: { company: string }) => j.company === 'Contoso Cloud').hide
       ).toBe(true);
       expect(
-        syncedResume.data.experience.find((j: { company: string }) => j.company === 'Duckbill')
+        syncedResume.data.experience.find((j: { company: string }) => j.company === 'Northwind Labs')
           .positions[0].responsibilities[0]
       ).toBe('Updated from Master!');
 
@@ -343,7 +343,7 @@ describe('Resume Studio API (Hono + Drizzle + SQLite)', () => {
       expect(restoreRes.status).toBe(200);
       const restored = await restoreRes.json();
       expect(
-        restored.resume.data.experience.find((j: { company: string }) => j.company === 'Duckbill')
+        restored.resume.data.experience.find((j: { company: string }) => j.company === 'Northwind Labs')
           .positions[0].responsibilities[0]
       ).not.toBe('Updated from Master!');
 
@@ -365,8 +365,8 @@ describe('Resume Studio API (Hono + Drizzle + SQLite)', () => {
   it('manages company contacts and links hiring managers / decision makers to roles', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-contacts-test-'));
     const { db, sqlite } = createDatabase(':memory:');
-    await seedIfEmpty(db);
-    const app = createApp(db, { uploadsDir: tmpDir });
+    await seedIfEmpty(db, tmpDir);
+    const app = createApp(db, { uploadsDir: tmpDir, repoRoot: tmpDir });
 
     try {
       const feBundle = await (

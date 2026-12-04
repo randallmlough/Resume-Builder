@@ -374,7 +374,7 @@ export function ProfileSettingsPage({
                       value={data.name}
                       onChange={(e) => onDataChange({ ...data, name: e.target.value })}
                       className={inputCls}
-                      placeholder="Randall Lough"
+                      placeholder="Your Name"
                     />
                   </div>
 
