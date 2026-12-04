@@ -35,7 +35,7 @@ import {
   type ResumeSnapshotRecord,
   type RoleContactRecord,
 } from '@shared/schema';
-import { api } from './api';
+import { api, ApiConflictError } from './api';
 import { useTypst } from './typst/useTypst';
 import { mergePdfWithAttachments } from './pdf/mergePdf';
 import { WorkspaceSidebar, type WorkspaceView } from './components/WorkspaceSidebar';
@@ -83,6 +83,16 @@ export function App() {
   const [resumeTab, setResumeTab] = useState<ResumeTab>('visual');
   const [coverLetterTab, setCoverLetterTab] = useState<CoverLetterTab>('write');
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'dirty' | 'error'>('saved');
+  const [sseConnected, setSseConnected] = useState(false);
+  const [lastAgentSyncAt, setLastAgentSyncAt] = useState<string | null>(null);
+  const [agentSyncToast, setAgentSyncToast] = useState<string | null>(null);
+  const [syncConflict, setSyncConflict] = useState<{
+    kind: 'resume' | 'letter' | 'job' | 'company';
+    id: string;
+    label: string;
+    useServer: () => void;
+    keepLocal: () => void;
+  } | null>(null);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -97,6 +107,20 @@ export function App() {
   const letterSaveTimerRef = useRef<number | null>(null);
   const jobSaveTimerRef = useRef<number | null>(null);
   const companySaveTimerRef = useRef<number | null>(null);
+
+  // Per-record dirty draft tracking & last-known server timestamps for optimistic concurrency
+  const dirtyRecordsRef = useRef({
+    resumes: new Set<string>(),
+    letters: new Set<string>(),
+    jobs: new Set<string>(),
+    companies: new Set<string>(),
+  });
+  const serverUpdatedAtRef = useRef({
+    resumes: new Map<string, string>(),
+    letters: new Map<string, string>(),
+    jobs: new Map<string, string>(),
+    companies: new Map<string, string>(),
+  });
 
   const masterResume = useMemo(
     () => resumes.find((r) => r.isMaster) ?? resumes[0] ?? null,
@@ -178,6 +202,10 @@ export function App() {
           api.listContacts(),
         ]);
         if (cancelled) return;
+        for (const r of loadedResumes) serverUpdatedAtRef.current.resumes.set(r.id, r.updatedAt);
+        for (const l of loadedLetters) serverUpdatedAtRef.current.letters.set(l.id, l.updatedAt);
+        for (const c of loadedCompanies) serverUpdatedAtRef.current.companies.set(c.id, c.updatedAt);
+        for (const j of loadedJobs) serverUpdatedAtRef.current.jobs.set(j.id, j.updatedAt);
         setResumes(loadedResumes);
         setLetters(loadedLetters);
         setActiveMasterLetterId(loadedLetters[0]?.id ?? null);
@@ -264,6 +292,253 @@ export function App() {
     };
   }, [activeJob?.id]);
 
+  // Keep latest active IDs & save state in a ref so the SSE listener never reconnects on navigation
+  const liveSyncRefs = useRef({
+    saveStatus,
+    view,
+    activeCompanyId,
+    activeJobId: activeJob?.id ?? null,
+    activeResumeId: activeResume?.id ?? null,
+    activeLetterId: activeLetter?.id ?? null,
+  });
+  liveSyncRefs.current = {
+    saveStatus,
+    view,
+    activeCompanyId,
+    activeJobId: activeJob?.id ?? null,
+    activeResumeId: activeResume?.id ?? null,
+    activeLetterId: activeLetter?.id ?? null,
+  };
+
+  // Live Server-Sent Events subscription so MCP agent edits reflect immediately in the UI
+  useEffect(() => {
+    if (typeof EventSource === 'undefined') return;
+    let closed = false;
+    let hasConnectedOnce = false;
+    let needsReconnectResync = false;
+    let refreshTimer: number | null = null;
+    let toastTimer: number | null = null;
+    let pendingResources = new Set<string>();
+
+    const es = new EventSource('/api/events');
+
+    const flushRefresh = async () => {
+      if (closed) return;
+      const resources = pendingResources;
+      pendingResources = new Set<string>();
+
+      const all = resources.has('all');
+      const fetchResumes = all || resources.has('resumes') || resources.has('jobs');
+      const fetchLetters = all || resources.has('cover_letters') || resources.has('jobs');
+      const fetchRecs = all || resources.has('recommendations');
+      const fetchCompanies = all || resources.has('companies') || resources.has('jobs');
+      const fetchJobs = all || resources.has('jobs') || resources.has('companies');
+      const fetchContacts = all || resources.has('contacts');
+      const fetchSnapshots = all || resources.has('snapshots') || resources.has('jobs');
+      const fetchRoleContacts = all || resources.has('contacts') || resources.has('jobs');
+      const fetchAttachments =
+        all || resources.has('attachments') || resources.has('recommendations') || resources.has('jobs');
+
+      try {
+        const [
+          loadedResumes,
+          loadedLetters,
+          loadedRecs,
+          loadedCompanies,
+          loadedJobs,
+          loadedContacts,
+        ] = await Promise.all([
+          fetchResumes ? api.listResumes() : Promise.resolve(null),
+          fetchLetters ? api.listCoverLetters() : Promise.resolve(null),
+          fetchRecs ? api.listRecommendations() : Promise.resolve(null),
+          fetchCompanies ? api.listCompanies() : Promise.resolve(null),
+          fetchJobs ? api.listJobs() : Promise.resolve(null),
+          fetchContacts ? api.listContacts() : Promise.resolve(null),
+        ]);
+        if (closed) return;
+
+        // Re-read per-record dirty sets and active IDs AFTER requests finish so typing
+        // started mid-fetch is never rolled back, and clean records still update freely.
+        const dirty = dirtyRecordsRef.current;
+        const versions = serverUpdatedAtRef.current;
+
+        if (loadedResumes) {
+          setResumes((prev) => {
+            const prevById = new Map(prev.map((r) => [r.id, r]));
+            return loadedResumes.map((r) => {
+              if (dirty.resumes.has(r.id) && prevById.has(r.id)) {
+                return prevById.get(r.id)!;
+              }
+              versions.resumes.set(r.id, r.updatedAt);
+              return r;
+            });
+          });
+        }
+        if (loadedLetters) {
+          setLetters((prev) => {
+            const prevById = new Map(prev.map((l) => [l.id, l]));
+            return loadedLetters.map((l) => {
+              if (dirty.letters.has(l.id) && prevById.has(l.id)) {
+                return prevById.get(l.id)!;
+              }
+              versions.letters.set(l.id, l.updatedAt);
+              return l;
+            });
+          });
+        }
+        if (loadedJobs) {
+          setJobs((prev) => {
+            const prevById = new Map(prev.map((j) => [j.id, j]));
+            return loadedJobs.map((j) => {
+              if (dirty.jobs.has(j.id) && prevById.has(j.id)) {
+                return prevById.get(j.id)!;
+              }
+              versions.jobs.set(j.id, j.updatedAt);
+              return j;
+            });
+          });
+        }
+        if (loadedCompanies) {
+          setCompanies((prev) => {
+            const prevById = new Map(prev.map((c) => [c.id, c]));
+            return loadedCompanies.map((c) => {
+              if (dirty.companies.has(c.id) && prevById.has(c.id)) {
+                return prevById.get(c.id)!;
+              }
+              versions.companies.set(c.id, c.updatedAt);
+              return c;
+            });
+          });
+        }
+        if (loadedRecs) setRecommendations(loadedRecs);
+        if (loadedContacts) setContacts(loadedContacts);
+
+        const state = liveSyncRefs.current;
+
+        // Handle deleted active entities and targeted role sub-resources
+        if (state.view === 'role' && state.activeJobId) {
+          const targetJobId = state.activeJobId;
+          if (loadedJobs && !loadedJobs.some((j) => j.id === targetJobId)) {
+            setActiveJobId(null);
+            setView('kanban');
+          } else if (fetchSnapshots || fetchRoleContacts) {
+            const [snaps, linkedContacts] = await Promise.all([
+              fetchSnapshots ? api.listSnapshots(targetJobId) : Promise.resolve(null),
+              fetchRoleContacts ? api.listJobContacts(targetJobId) : Promise.resolve(null),
+            ]);
+            if (!closed && liveSyncRefs.current.activeJobId === targetJobId) {
+              if (snaps) setSnapshots(snaps);
+              if (linkedContacts) setRoleContacts(linkedContacts);
+            }
+          }
+        } else if (state.view === 'company' && state.activeCompanyId) {
+          if (loadedCompanies && !loadedCompanies.some((c) => c.id === state.activeCompanyId)) {
+            setActiveCompanyId(null);
+            setView('kanban');
+          }
+        }
+
+        // Refresh attachments for currently viewed documents only when relevant
+        if (fetchAttachments) {
+          const targetResumeId = liveSyncRefs.current.activeResumeId;
+          if (targetResumeId) {
+            api
+              .listAttachments('resume', targetResumeId)
+              .then((rows) => {
+                if (!closed && liveSyncRefs.current.activeResumeId === targetResumeId) {
+                  setResumeAttachments(rows);
+                }
+              })
+              .catch(() => {});
+          }
+          const targetLetterId = liveSyncRefs.current.activeLetterId;
+          if (targetLetterId) {
+            api
+              .listAttachments('cover_letter', targetLetterId)
+              .then((rows) => {
+                if (!closed && liveSyncRefs.current.activeLetterId === targetLetterId) {
+                  setCoverLetterAttachments(rows);
+                }
+              })
+              .catch(() => {});
+          }
+        }
+      } catch {
+        // Ignore transient network errors; next event or reconnect will resync
+      }
+    };
+
+    const scheduleRefresh = (resource: string) => {
+      pendingResources.add(resource);
+      if (refreshTimer) window.clearTimeout(refreshTimer);
+      refreshTimer = window.setTimeout(() => {
+        void flushRefresh();
+      }, 150);
+    };
+
+    const handleConnected = () => {
+      if (closed) return;
+      setSseConnected(true);
+      if (hasConnectedOnce && needsReconnectResync) {
+        needsReconnectResync = false;
+        scheduleRefresh('all');
+      }
+      hasConnectedOnce = true;
+    };
+
+    const handleChange = (event: MessageEvent) => {
+      if (closed) return;
+      let resource = 'all';
+      try {
+        const parsed = JSON.parse(event.data) as {
+          resource?: string;
+          source?: string;
+          timestamp?: string;
+        };
+        resource = parsed.resource ?? 'all';
+        if (parsed.source === 'mcp') {
+          setLastAgentSyncAt(parsed.timestamp ?? new Date().toISOString());
+          const labelMap: Record<string, string> = {
+            companies: 'companies',
+            jobs: 'job postings',
+            resumes: 'resume',
+            cover_letters: 'cover letter',
+            contacts: 'contacts',
+            attachments: 'attachments',
+            snapshots: 'snapshots',
+          };
+          const label = labelMap[resource] ?? 'workspace';
+          setAgentSyncToast(`Agent updated ${label}`);
+          if (toastTimer) window.clearTimeout(toastTimer);
+          toastTimer = window.setTimeout(() => {
+            if (!closed) setAgentSyncToast(null);
+          }, 3200);
+        }
+      } catch {
+        resource = 'all';
+      }
+
+      scheduleRefresh(resource);
+    };
+
+    es.onopen = handleConnected;
+    es.addEventListener('connected', handleConnected);
+    es.addEventListener('change', handleChange as EventListener);
+    es.onerror = () => {
+      if (!closed) {
+        setSseConnected(false);
+        if (hasConnectedOnce) needsReconnectResync = true;
+      }
+    };
+
+    return () => {
+      closed = true;
+      if (refreshTimer) window.clearTimeout(refreshTimer);
+      if (toastTimer) window.clearTimeout(toastTimer);
+      es.close();
+    };
+  }, []);
+
   // Typst WASM live preview
   const preview = useTypst(
     mode,
@@ -272,19 +547,54 @@ export function App() {
     activeLetter?.bodyMarkdown ?? ''
   );
 
-  // Debounced autosave helpers
+  // Debounced autosave helpers with optimistic concurrency so browser saves never silently clobber agent edits
   const scheduleResumeSave = useCallback(
     (id: string, payload: { title?: string; data?: ResumeData; config?: ResumeConfig }) => {
+      dirtyRecordsRef.current.resumes.add(id);
       setSaveStatus('dirty');
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = window.setTimeout(async () => {
         setSaveStatus('saving');
+        const expectedUpdatedAt = serverUpdatedAtRef.current.resumes.get(id);
         try {
-          const updated = await api.updateResume(id, payload);
+          const updated = await api.updateResume(id, { ...payload, expectedUpdatedAt });
+          serverUpdatedAtRef.current.resumes.set(updated.id, updated.updatedAt);
+          dirtyRecordsRef.current.resumes.delete(id);
           setResumes((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+          setSyncConflict((prev) => (prev?.kind === 'resume' && prev.id === id ? null : prev));
           setSaveStatus('saved');
-        } catch {
-          setSaveStatus('error');
+        } catch (err) {
+          if (err instanceof ApiConflictError) {
+            const serverRecord = err.current as ResumeRecord;
+            setSaveStatus('error');
+            setSyncConflict({
+              kind: 'resume',
+              id,
+              label: `Resume "${serverRecord.title}"`,
+              useServer: () => {
+                serverUpdatedAtRef.current.resumes.set(serverRecord.id, serverRecord.updatedAt);
+                dirtyRecordsRef.current.resumes.delete(id);
+                setResumes((prev) => prev.map((r) => (r.id === serverRecord.id ? serverRecord : r)));
+                setSyncConflict(null);
+                setSaveStatus('saved');
+              },
+              keepLocal: async () => {
+                setSaveStatus('saving');
+                try {
+                  const forced = await api.updateResume(id, payload);
+                  serverUpdatedAtRef.current.resumes.set(forced.id, forced.updatedAt);
+                  dirtyRecordsRef.current.resumes.delete(id);
+                  setResumes((prev) => prev.map((r) => (r.id === forced.id ? forced : r)));
+                  setSyncConflict(null);
+                  setSaveStatus('saved');
+                } catch {
+                  setSaveStatus('error');
+                }
+              },
+            });
+          } else {
+            setSaveStatus('error');
+          }
         }
       }, 450);
     },
@@ -293,16 +603,51 @@ export function App() {
 
   const scheduleLetterSave = useCallback(
     (id: string, payload: { title?: string; company?: string; bodyMarkdown?: string }) => {
+      dirtyRecordsRef.current.letters.add(id);
       setSaveStatus('dirty');
       if (letterSaveTimerRef.current) window.clearTimeout(letterSaveTimerRef.current);
       letterSaveTimerRef.current = window.setTimeout(async () => {
         setSaveStatus('saving');
+        const expectedUpdatedAt = serverUpdatedAtRef.current.letters.get(id);
         try {
-          const updated = await api.updateCoverLetter(id, payload);
+          const updated = await api.updateCoverLetter(id, { ...payload, expectedUpdatedAt });
+          serverUpdatedAtRef.current.letters.set(updated.id, updated.updatedAt);
+          dirtyRecordsRef.current.letters.delete(id);
           setLetters((prev) => prev.map((l) => (l.id === updated.id ? updated : l)));
+          setSyncConflict((prev) => (prev?.kind === 'letter' && prev.id === id ? null : prev));
           setSaveStatus('saved');
-        } catch {
-          setSaveStatus('error');
+        } catch (err) {
+          if (err instanceof ApiConflictError) {
+            const serverRecord = err.current as CoverLetterRecord;
+            setSaveStatus('error');
+            setSyncConflict({
+              kind: 'letter',
+              id,
+              label: `Cover Letter "${serverRecord.title}"`,
+              useServer: () => {
+                serverUpdatedAtRef.current.letters.set(serverRecord.id, serverRecord.updatedAt);
+                dirtyRecordsRef.current.letters.delete(id);
+                setLetters((prev) => prev.map((l) => (l.id === serverRecord.id ? serverRecord : l)));
+                setSyncConflict(null);
+                setSaveStatus('saved');
+              },
+              keepLocal: async () => {
+                setSaveStatus('saving');
+                try {
+                  const forced = await api.updateCoverLetter(id, payload);
+                  serverUpdatedAtRef.current.letters.set(forced.id, forced.updatedAt);
+                  dirtyRecordsRef.current.letters.delete(id);
+                  setLetters((prev) => prev.map((l) => (l.id === forced.id ? forced : l)));
+                  setSyncConflict(null);
+                  setSaveStatus('saved');
+                } catch {
+                  setSaveStatus('error');
+                }
+              },
+            });
+          } else {
+            setSaveStatus('error');
+          }
         }
       }, 450);
     },
@@ -319,16 +664,51 @@ export function App() {
         >
       >
     ) => {
+      dirtyRecordsRef.current.jobs.add(id);
       setSaveStatus('dirty');
       if (jobSaveTimerRef.current) window.clearTimeout(jobSaveTimerRef.current);
       jobSaveTimerRef.current = window.setTimeout(async () => {
         setSaveStatus('saving');
+        const expectedUpdatedAt = serverUpdatedAtRef.current.jobs.get(id);
         try {
-          const updated = await api.updateJob(id, payload);
+          const updated = await api.updateJob(id, { ...payload, expectedUpdatedAt });
+          serverUpdatedAtRef.current.jobs.set(updated.id, updated.updatedAt);
+          dirtyRecordsRef.current.jobs.delete(id);
           setJobs((prev) => prev.map((j) => (j.id === updated.id ? updated : j)));
+          setSyncConflict((prev) => (prev?.kind === 'job' && prev.id === id ? null : prev));
           setSaveStatus('saved');
-        } catch {
-          setSaveStatus('error');
+        } catch (err) {
+          if (err instanceof ApiConflictError) {
+            const serverRecord = err.current as JobPostingRecord;
+            setSaveStatus('error');
+            setSyncConflict({
+              kind: 'job',
+              id,
+              label: `Role "${serverRecord.title}"`,
+              useServer: () => {
+                serverUpdatedAtRef.current.jobs.set(serverRecord.id, serverRecord.updatedAt);
+                dirtyRecordsRef.current.jobs.delete(id);
+                setJobs((prev) => prev.map((j) => (j.id === serverRecord.id ? serverRecord : j)));
+                setSyncConflict(null);
+                setSaveStatus('saved');
+              },
+              keepLocal: async () => {
+                setSaveStatus('saving');
+                try {
+                  const forced = await api.updateJob(id, payload);
+                  serverUpdatedAtRef.current.jobs.set(forced.id, forced.updatedAt);
+                  dirtyRecordsRef.current.jobs.delete(id);
+                  setJobs((prev) => prev.map((j) => (j.id === forced.id ? forced : j)));
+                  setSyncConflict(null);
+                  setSaveStatus('saved');
+                } catch {
+                  setSaveStatus('error');
+                }
+              },
+            });
+          } else {
+            setSaveStatus('error');
+          }
         }
       }, 400);
     },
@@ -376,6 +756,10 @@ export function App() {
     sourceCoverLetterId?: string;
   }) => {
     const result = await api.createJob(input);
+    serverUpdatedAtRef.current.companies.set(result.company.id, result.company.updatedAt);
+    serverUpdatedAtRef.current.jobs.set(result.job.id, result.job.updatedAt);
+    serverUpdatedAtRef.current.resumes.set(result.resume.id, result.resume.updatedAt);
+    serverUpdatedAtRef.current.letters.set(result.coverLetter.id, result.coverLetter.updatedAt);
     setCompanies((prev) => {
       if (prev.some((c) => c.id === result.company.id)) return prev;
       return [...prev, result.company].sort((a, b) => a.name.localeCompare(b.name));
@@ -403,6 +787,7 @@ export function App() {
     companyId: string,
     patch: Partial<Pick<CompanyRecord, 'name' | 'website' | 'notes'>>
   ) => {
+    dirtyRecordsRef.current.companies.add(companyId);
     setCompanies((prev) => prev.map((c) => (c.id === companyId ? { ...c, ...patch } : c)));
     if (patch.name) {
       setJobs((prev) =>
@@ -413,12 +798,50 @@ export function App() {
     if (companySaveTimerRef.current) window.clearTimeout(companySaveTimerRef.current);
     companySaveTimerRef.current = window.setTimeout(async () => {
       setSaveStatus('saving');
+      const expectedUpdatedAt = serverUpdatedAtRef.current.companies.get(companyId);
       try {
-        const updated = await api.updateCompany(companyId, patch);
+        const updated = await api.updateCompany(companyId, { ...patch, expectedUpdatedAt });
+        serverUpdatedAtRef.current.companies.set(updated.id, updated.updatedAt);
+        dirtyRecordsRef.current.companies.delete(companyId);
         setCompanies((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+        setSyncConflict((prev) =>
+          prev?.kind === 'company' && prev.id === companyId ? null : prev
+        );
         setSaveStatus('saved');
-      } catch {
-        setSaveStatus('error');
+      } catch (err) {
+        if (err instanceof ApiConflictError) {
+          const serverRecord = err.current as CompanyRecord;
+          setSaveStatus('error');
+          setSyncConflict({
+            kind: 'company',
+            id: companyId,
+            label: `Company "${serverRecord.name}"`,
+            useServer: () => {
+              serverUpdatedAtRef.current.companies.set(serverRecord.id, serverRecord.updatedAt);
+              dirtyRecordsRef.current.companies.delete(companyId);
+              setCompanies((prev) =>
+                prev.map((c) => (c.id === serverRecord.id ? serverRecord : c))
+              );
+              setSyncConflict(null);
+              setSaveStatus('saved');
+            },
+            keepLocal: async () => {
+              setSaveStatus('saving');
+              try {
+                const forced = await api.updateCompany(companyId, patch);
+                serverUpdatedAtRef.current.companies.set(forced.id, forced.updatedAt);
+                dirtyRecordsRef.current.companies.delete(companyId);
+                setCompanies((prev) => prev.map((c) => (c.id === forced.id ? forced : c)));
+                setSyncConflict(null);
+                setSaveStatus('saved');
+              } catch {
+                setSaveStatus('error');
+              }
+            },
+          });
+        } else {
+          setSaveStatus('error');
+        }
       }
     }, 400);
   };
@@ -465,9 +888,18 @@ export function App() {
     await api.deleteContact(contactId);
     setContacts((prev) => prev.filter((c) => c.id !== contactId));
     setRoleContacts((prev) => prev.filter((rc) => rc.id !== contactId));
-    // Refresh jobs to keep contactCount accurate across all roles
+    // Refresh jobs to keep contactCount accurate across all roles without clobbering dirty drafts
     const refreshedJobs = await api.listJobs();
-    setJobs(refreshedJobs);
+    setJobs((prev) => {
+      const prevById = new Map(prev.map((j) => [j.id, j]));
+      return refreshedJobs.map((j) => {
+        if (dirtyRecordsRef.current.jobs.has(j.id) && prevById.has(j.id)) {
+          return { ...prevById.get(j.id)!, contactCount: j.contactCount };
+        }
+        serverUpdatedAtRef.current.jobs.set(j.id, j.updatedAt);
+        return j;
+      });
+    });
   };
 
   const handleLinkJobContact = async (
@@ -515,6 +947,8 @@ export function App() {
     setJobs((prev) => prev.map((j) => (j.id === jobId ? { ...j, stage } : j)));
     try {
       const updated = await api.updateJob(jobId, { stage });
+      serverUpdatedAtRef.current.jobs.set(updated.id, updated.updatedAt);
+      dirtyRecordsRef.current.jobs.delete(updated.id);
       setJobs((prev) => prev.map((j) => (j.id === updated.id ? updated : j)));
     } catch {
       setSaveStatus('error');
@@ -571,7 +1005,10 @@ export function App() {
     setSyncingMaster(true);
     try {
       const synced = await api.syncJobFromMaster(activeJob.id, preserveCustomSummary);
+      serverUpdatedAtRef.current.resumes.set(synced.id, synced.updatedAt);
+      dirtyRecordsRef.current.resumes.delete(synced.id);
       setResumes((prev) => prev.map((r) => (r.id === synced.id ? synced : r)));
+      setSyncConflict((prev) => (prev?.kind === 'resume' && prev.id === synced.id ? null : prev));
     } finally {
       setSyncingMaster(false);
     }
@@ -589,11 +1026,43 @@ export function App() {
   const handleRestoreSnapshot = async (snapshotId: string) => {
     if (!activeJob) return;
     const restored = await api.restoreSnapshot(activeJob.id, snapshotId);
+    serverUpdatedAtRef.current.resumes.set(restored.resume.id, restored.resume.updatedAt);
+    dirtyRecordsRef.current.resumes.delete(restored.resume.id);
     setResumes((prev) => prev.map((r) => (r.id === restored.resume.id ? restored.resume : r)));
     if (restored.coverLetter) {
+      serverUpdatedAtRef.current.letters.set(
+        restored.coverLetter.id,
+        restored.coverLetter.updatedAt
+      );
+      dirtyRecordsRef.current.letters.delete(restored.coverLetter.id);
       setLetters((prev) =>
         prev.map((l) => (l.id === restored.coverLetter!.id ? restored.coverLetter! : l))
       );
+    }
+    setSyncConflict((prev) =>
+      prev &&
+      ((prev.kind === 'resume' && prev.id === restored.resume.id) ||
+        (prev.kind === 'letter' && restored.coverLetter && prev.id === restored.coverLetter.id))
+        ? null
+        : prev
+    );
+
+    // Reload restored attachment lists immediately so UI & PDF export match the snapshot
+    const [restoredResumeAtts, restoredCoverAtts] = await Promise.all([
+      api.listAttachments('resume', restored.resume.id),
+      restored.coverLetter
+        ? api.listAttachments('cover_letter', restored.coverLetter.id)
+        : Promise.resolve(null),
+    ]);
+    if (liveSyncRefs.current.activeResumeId === restored.resume.id) {
+      setResumeAttachments(restoredResumeAtts);
+    }
+    if (
+      restored.coverLetter &&
+      restoredCoverAtts &&
+      liveSyncRefs.current.activeLetterId === restored.coverLetter.id
+    ) {
+      setCoverLetterAttachments(restoredCoverAtts);
     }
   };
 
@@ -617,9 +1086,13 @@ export function App() {
         config: imported.config,
       });
       await api.deleteResume(imported.id);
+      serverUpdatedAtRef.current.resumes.set(updated.id, updated.updatedAt);
+      dirtyRecordsRef.current.resumes.delete(updated.id);
       setResumes((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+      setSyncConflict((prev) => (prev?.kind === 'resume' && prev.id === updated.id ? null : prev));
       setView('master');
     } else {
+      serverUpdatedAtRef.current.resumes.set(imported.id, imported.updatedAt);
       setResumes((prev) => [imported, ...prev]);
     }
   };
@@ -686,6 +1159,7 @@ export function App() {
         ? `Dear ${companyName} Hiring Team,\n\nI am excited to apply for this role.\n\nBest regards,\n\n${activeResume.data.name}`
         : `Dear {{company}} Hiring Team,\n\nI am excited to apply for the **{{role}}** role at **{{company}}**.\n\nBest regards,\n\n${activeResume.data.name}`,
     });
+    serverUpdatedAtRef.current.letters.set(created.id, created.updatedAt);
     setLetters((prev) => [created, ...prev]);
     setActiveMasterLetterId(created.id);
     setCoverLetterTab('write');
@@ -699,6 +1173,7 @@ export function App() {
       company: '',
       bodyMarkdown,
     });
+    serverUpdatedAtRef.current.letters.set(created.id, created.updatedAt);
     setLetters((prev) => [created, ...prev]);
     setActiveMasterLetterId(created.id);
   };
@@ -851,6 +1326,8 @@ export function App() {
           data={masterResume.data}
           config={masterResume.config}
           saveStatus={saveStatus}
+          sseConnected={sseConnected}
+          lastAgentSyncAt={lastAgentSyncAt}
           globalCoverLetters={globalCoverLetters}
           activeGlobalLetter={activeGlobalLetter}
           recommendations={recommendations}
@@ -1362,6 +1839,46 @@ export function App() {
         onClose={() => setNewJobModalOpen(false)}
         onCreate={handleCreateJob}
       />
+
+      {/* Conflict resolution banner when an external/agent edit raced with local typing */}
+      {syncConflict && (
+        <div
+          role="alert"
+          className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 max-w-xl w-[calc(100%-2rem)] rounded-xl bg-amber-50 border border-amber-300 shadow-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="text-xs text-amber-950">
+            <span className="font-semibold">{syncConflict.label}</span> was updated externally while
+            you had unsaved edits.
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={syncConflict.useServer}
+              className="h-7 px-2.5 rounded-md bg-white hover:bg-amber-100 border border-amber-300 text-xs font-medium text-amber-950 transition-colors"
+            >
+              Use Agent&apos;s Version
+            </button>
+            <button
+              type="button"
+              onClick={syncConflict.keepLocal}
+              className="h-7 px-2.5 rounded-md bg-amber-700 hover:bg-amber-800 text-xs font-medium text-white transition-colors"
+            >
+              Keep My Edits
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Subtle live toast when an MCP agent updates the workspace */}
+      {agentSyncToast && (
+        <div
+          role="status"
+          className="fixed bottom-4 right-4 z-50 flex items-center gap-2 px-3 py-2 rounded-lg bg-stone-900 text-white text-xs font-medium shadow-lg border border-stone-700/80"
+        >
+          <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+          <span>{agentSyncToast}</span>
+        </div>
+      )}
     </div>
   );
 }

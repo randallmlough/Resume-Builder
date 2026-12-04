@@ -14,6 +14,17 @@ import type {
   RoleContactRecord,
 } from '@shared/schema';
 
+export class ApiConflictError<T = unknown> extends Error {
+  readonly status = 409;
+  readonly current: T;
+
+  constructor(message: string, current: T) {
+    super(message);
+    this.name = 'ApiConflictError';
+    this.current = current;
+  }
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
@@ -21,6 +32,16 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     const text = await res.text().catch(() => '');
+    if (res.status === 409) {
+      try {
+        const parsed = JSON.parse(text) as { error?: string; current?: unknown };
+        if (parsed && 'current' in parsed) {
+          throw new ApiConflictError(parsed.error ?? 'Conflict', parsed.current);
+        }
+      } catch (err) {
+        if (err instanceof ApiConflictError) throw err;
+      }
+    }
     throw new Error(`API ${res.status}: ${text || res.statusText}`);
   }
   return res.json() as Promise<T>;
@@ -38,7 +59,12 @@ export const api = {
 
   updateResume: (
     id: string,
-    input: { title?: string; data?: ResumeData; config?: ResumeConfig }
+    input: {
+      title?: string;
+      data?: ResumeData;
+      config?: ResumeConfig;
+      expectedUpdatedAt?: string;
+    }
   ) =>
     request<ResumeRecord>(`/api/resumes/${id}`, {
       method: 'PUT',
@@ -75,7 +101,10 @@ export const api = {
       body: JSON.stringify(input),
     }),
 
-  updateCompany: (id: string, input: { name?: string; website?: string; notes?: string }) =>
+  updateCompany: (
+    id: string,
+    input: { name?: string; website?: string; notes?: string; expectedUpdatedAt?: string }
+  ) =>
     request<CompanyRecord>(`/api/companies/${id}`, {
       method: 'PUT',
       body: JSON.stringify(input),
@@ -126,6 +155,7 @@ export const api = {
       description?: string;
       notes?: string;
       appliedAt?: string | null;
+      expectedUpdatedAt?: string;
     }
   ) =>
     request<JobPostingRecord>(`/api/jobs/${id}`, {
@@ -244,7 +274,13 @@ export const api = {
 
   updateCoverLetter: (
     id: string,
-    input: { resumeId?: string; title?: string; company?: string; bodyMarkdown?: string }
+    input: {
+      resumeId?: string;
+      title?: string;
+      company?: string;
+      bodyMarkdown?: string;
+      expectedUpdatedAt?: string;
+    }
   ) =>
     request<CoverLetterRecord>(`/api/cover-letters/${id}`, {
       method: 'PUT',

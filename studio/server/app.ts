@@ -4,8 +4,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
+import { streamSSE } from 'hono/streaming';
 import { and, asc, desc, eq } from 'drizzle-orm';
 import { serveStatic } from '@hono/node-server/serve-static';
+import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { PDFDocument } from 'pdf-lib';
 import {
   ALLOWED_RECOMMENDATION_MIMES,
@@ -40,7 +42,7 @@ import {
   type RoleContactRecord,
 } from '../shared/schema.js';
 import { pullUpdatesFromMaster } from '../shared/resumeDiff.js';
-import type { StudioDb } from './db/index.js';
+import { withTransaction, type StudioDb } from './db/index.js';
 import {
   companies,
   contacts,
@@ -60,6 +62,8 @@ import {
   type ResumeSnapshotRow,
 } from './db/schema.js';
 import { loadRepoResumeAndConfig } from './seed.js';
+import { StudioEventBus, type StudioResource } from './events.js';
+import { createStudioMcpServer } from './mcp/server.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024; // 15 MB
@@ -152,41 +156,209 @@ function toRecommendationRecord(row: RecommendationLetterRow): RecommendationLet
   };
 }
 
-function toSnapshotRecord(row: ResumeSnapshotRow): ResumeSnapshotRecord {
-  let attachedIds: string[] = [];
+function parseIdArrayJson(raw: string | undefined): string[] {
+  if (!raw) return [];
   try {
-    const parsed = JSON.parse(row.attachedLetterIdsJson);
-    if (Array.isArray(parsed)) attachedIds = parsed.map(String);
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.map(String) : [];
   } catch {
-    attachedIds = [];
+    return [];
   }
+}
+
+function toSnapshotRecord(row: ResumeSnapshotRow): ResumeSnapshotRecord {
   return {
     id: row.id,
     jobPostingId: row.jobPostingId,
     label: row.label,
     data: ResumeDataSchema.parse(JSON.parse(row.dataJson)),
     config: ResumeConfigSchema.parse(JSON.parse(row.configJson)),
+    coverLetterTitle: row.coverLetterTitle ?? '',
+    coverLetterCompany: row.coverLetterCompany ?? '',
     coverLetterMarkdown: row.coverLetterMarkdown,
-    attachedLetterIds: attachedIds,
+    attachedLetterIds: parseIdArrayJson(row.attachedLetterIdsJson),
+    coverLetterAttachedLetterIds: parseIdArrayJson(row.coverLetterAttachedLetterIdsJson),
     createdAt: row.createdAt,
   };
 }
 
+function isLocalHostname(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return lower === 'localhost' || lower === '127.0.0.1' || lower === '[::1]' || lower === '::1';
+}
+
+function isAllowedHostHeader(hostHeader: string | undefined): boolean {
+  if (!hostHeader) return true;
+  try {
+    const parsed = new URL(`http://${hostHeader.trim()}`);
+    return isLocalHostname(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function isAllowedOriginHeader(originHeader: string | undefined, extraOrigins: Set<string>): boolean {
+  if (!originHeader) return true;
+  if (extraOrigins.has(originHeader)) return true;
+  try {
+    const parsed = new URL(originHeader);
+    return (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      isLocalHostname(parsed.hostname)
+    );
+  } catch {
+    return false;
+  }
+}
+
 export interface CreateAppOptions {
   uploadsDir?: string;
+  eventBus?: StudioEventBus;
   repoRoot?: string;
+  allowedOrigins?: string[];
 }
 
 export function createApp(db: StudioDb, options: CreateAppOptions = {}) {
   const uploadsDir = options.uploadsDir ?? path.resolve(__dirname, '../data/uploads');
+  const eventBus = options.eventBus ?? new StudioEventBus();
+  const extraAllowedOrigins = new Set(
+    [
+      ...(options.allowedOrigins ?? []),
+      ...(process.env.STUDIO_ALLOWED_ORIGINS?.split(',').map((s) => s.trim()).filter(Boolean) ?? []),
+    ]
+  );
   fs.mkdirSync(uploadsDir, { recursive: true });
 
   const app = new Hono();
 
-  app.use('/api/*', cors());
+  // Local-only security guard (DNS rebinding & Origin validation) for /mcp and /api/events/notify
+  const requireLocalOriginAndHost: Parameters<typeof app.use>[1] = async (c, next) => {
+    const host = c.req.header('host');
+    if (!isAllowedHostHeader(host)) {
+      return c.json({ error: `Forbidden Host header: ${host}` }, 403);
+    }
+    const origin = c.req.header('origin');
+    if (origin && !isAllowedOriginHeader(origin, extraAllowedOrigins)) {
+      return c.json({ error: `Forbidden Origin: ${origin}` }, 403);
+    }
+    if (origin) {
+      c.header('Access-Control-Allow-Origin', origin);
+      c.header('Vary', 'Origin');
+      c.header('Access-Control-Allow-Methods', 'POST, OPTIONS');
+      c.header(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Accept, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-ID'
+      );
+      c.header('Access-Control-Expose-Headers', 'Mcp-Session-Id, Mcp-Protocol-Version');
+    }
+    if (c.req.method === 'OPTIONS') {
+      return c.body(null, 204);
+    }
+    await next();
+  };
+
+  app.use('/mcp', requireLocalOriginAndHost);
+  app.use('/api/events/notify', requireLocalOriginAndHost);
+
+  app.use(
+    '/api/*',
+    cors({
+      origin: (origin) => (isAllowedOriginHeader(origin, extraAllowedOrigins) ? origin : ''),
+    })
+  );
 
   app.get('/api/health', (c) => {
-    return c.json({ status: 'ok', engine: 'typst-wasm', timestamp: new Date().toISOString() });
+    return c.json({
+      status: 'ok',
+      engine: 'typst-wasm',
+      mcp: '/mcp',
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  // ── Live SSE Event Stream for real-time agent/UI sync ─────────────────────
+  app.get('/api/events', (c) => {
+    return streamSSE(c, async (stream) => {
+      await stream.writeSSE({
+        event: 'connected',
+        data: JSON.stringify({ status: 'connected', timestamp: new Date().toISOString() }),
+      });
+
+      const unsubscribe = eventBus.subscribe((ev) => {
+        void stream.writeSSE({
+          event: 'change',
+          data: JSON.stringify(ev),
+        });
+      });
+
+      const heartbeat = setInterval(() => {
+        void stream.writeSSE({
+          event: 'ping',
+          data: String(Date.now()),
+        });
+      }, 25000);
+
+      await new Promise<void>((resolve) => {
+        stream.onAbort(() => {
+          clearInterval(heartbeat);
+          unsubscribe();
+          resolve();
+        });
+      });
+    });
+  });
+
+  app.post('/api/events/notify', async (c) => {
+    try {
+      const body = (await c.req.json()) as {
+        resource?: StudioResource;
+        id?: string;
+        source?: 'http' | 'mcp';
+      };
+      eventBus.emit(body.resource ?? 'all', body.id, body.source ?? 'mcp');
+      return c.json({ ok: true });
+    } catch {
+      return c.json({ error: 'Invalid event payload' }, 400);
+    }
+  });
+
+  // ── MCP Streamable HTTP Endpoint (/mcp) ───────────────────────────────────
+  // Stateless Streamable HTTP: handle JSON-RPC POST per request; return 405 on
+  // GET/DELETE per MCP spec so clients do not open a dangling standalone SSE stream.
+  app.post('/mcp', async (c) => {
+    const mcpServer = createStudioMcpServer(db, {
+      onChange: (resource, id) => {
+        eventBus.emit(resource, id, 'mcp');
+      },
+    });
+    const transport = new WebStandardStreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+      enableJsonResponse: true,
+    });
+    await mcpServer.connect(transport);
+    try {
+      return await transport.handleRequest(c.req.raw);
+    } catch (err) {
+      console.error('[studio-mcp] request error:', err);
+      throw err;
+    } finally {
+      await mcpServer.close().catch(() => {});
+    }
+  });
+
+  app.on(['GET', 'DELETE'], '/mcp', (c) => {
+    return c.json(
+      {
+        jsonrpc: '2.0',
+        error: {
+          code: -32000,
+          message: 'Method not allowed: stateless MCP server only supports POST.',
+        },
+        id: null,
+      },
+      405,
+      { Allow: 'POST' }
+    );
   });
 
   async function listAttachedLetters(
@@ -344,28 +516,44 @@ export function createApp(db: StudioDb, options: CreateAppOptions = {}) {
 
   app.put('/api/resumes/:id', async (c) => {
     const id = c.req.param('id');
-    const [existing] = await db.select().from(resumes).where(eq(resumes.id, id));
-    if (!existing) return c.json({ error: 'Resume not found' }, 404);
-
     const body = await c.req.json();
+    const expectedUpdatedAt =
+      typeof body?.expectedUpdatedAt === 'string' ? body.expectedUpdatedAt : undefined;
     const parsed = UpdateResumeInputSchema.safeParse(body);
     if (!parsed.success) {
       return c.json({ error: 'Validation failed', details: parsed.error.flatten() }, 400);
     }
 
-    const now = new Date().toISOString();
-    await db
-      .update(resumes)
-      .set({
-        title: parsed.data.title ?? existing.title,
-        dataJson: parsed.data.data ? JSON.stringify(parsed.data.data) : existing.dataJson,
-        configJson: parsed.data.config ? JSON.stringify(parsed.data.config) : existing.configJson,
-        updatedAt: now,
-      })
-      .where(eq(resumes.id, id));
+    const outcome = await withTransaction(db, async () => {
+      const [existing] = await db.select().from(resumes).where(eq(resumes.id, id));
+      if (!existing) return { status: 404 as const };
+      if (expectedUpdatedAt && existing.updatedAt !== expectedUpdatedAt) {
+        return { status: 409 as const, current: toResumeRecord(existing) };
+      }
 
-    const [updated] = await db.select().from(resumes).where(eq(resumes.id, id));
-    return c.json(toResumeRecord(updated));
+      const now = new Date().toISOString();
+      await db
+        .update(resumes)
+        .set({
+          title: parsed.data.title ?? existing.title,
+          dataJson: parsed.data.data ? JSON.stringify(parsed.data.data) : existing.dataJson,
+          configJson: parsed.data.config ? JSON.stringify(parsed.data.config) : existing.configJson,
+          updatedAt: now,
+        })
+        .where(eq(resumes.id, id));
+
+      const [updated] = await db.select().from(resumes).where(eq(resumes.id, id));
+      return { status: 200 as const, record: toResumeRecord(updated) };
+    });
+
+    if (outcome.status === 404) return c.json({ error: 'Resume not found' }, 404);
+    if (outcome.status === 409) {
+      return c.json(
+        { error: 'Resume was modified externally', current: outcome.current },
+        409
+      );
+    }
+    return c.json(outcome.record);
   });
 
   app.post('/api/resumes/:id/set-master', async (c) => {
@@ -516,28 +704,44 @@ export function createApp(db: StudioDb, options: CreateAppOptions = {}) {
 
   app.put('/api/companies/:id', async (c) => {
     const id = c.req.param('id');
-    const [existing] = await db.select().from(companies).where(eq(companies.id, id));
-    if (!existing) return c.json({ error: 'Company not found' }, 404);
-
     const body = await c.req.json();
+    const expectedUpdatedAt =
+      typeof body?.expectedUpdatedAt === 'string' ? body.expectedUpdatedAt : undefined;
     const parsed = UpdateCompanyInputSchema.safeParse(body);
     if (!parsed.success) {
       return c.json({ error: 'Validation failed', details: parsed.error.flatten() }, 400);
     }
 
-    const now = new Date().toISOString();
-    await db
-      .update(companies)
-      .set({
-        name: parsed.data.name?.trim() ?? existing.name,
-        website: parsed.data.website?.trim() ?? existing.website,
-        notes: parsed.data.notes ?? existing.notes,
-        updatedAt: now,
-      })
-      .where(eq(companies.id, id));
+    const outcome = await withTransaction(db, async () => {
+      const [existing] = await db.select().from(companies).where(eq(companies.id, id));
+      if (!existing) return { status: 404 as const };
+      if (expectedUpdatedAt && existing.updatedAt !== expectedUpdatedAt) {
+        return { status: 409 as const, current: toCompanyRecord(existing) };
+      }
 
-    const [updated] = await db.select().from(companies).where(eq(companies.id, id));
-    return c.json(toCompanyRecord(updated));
+      const now = new Date().toISOString();
+      await db
+        .update(companies)
+        .set({
+          name: parsed.data.name?.trim() ?? existing.name,
+          website: parsed.data.website?.trim() ?? existing.website,
+          notes: parsed.data.notes ?? existing.notes,
+          updatedAt: now,
+        })
+        .where(eq(companies.id, id));
+
+      const [updated] = await db.select().from(companies).where(eq(companies.id, id));
+      return { status: 200 as const, record: toCompanyRecord(updated) };
+    });
+
+    if (outcome.status === 404) return c.json({ error: 'Company not found' }, 404);
+    if (outcome.status === 409) {
+      return c.json(
+        { error: 'Company was modified externally', current: outcome.current },
+        409
+      );
+    }
+    return c.json(outcome.record);
   });
 
   app.delete('/api/companies/:id', async (c) => {
@@ -942,46 +1146,63 @@ export function createApp(db: StudioDb, options: CreateAppOptions = {}) {
 
   app.put('/api/jobs/:id', async (c) => {
     const id = c.req.param('id');
-    const [existing] = await db.select().from(jobPostings).where(eq(jobPostings.id, id));
-    if (!existing) return c.json({ error: 'Job posting not found' }, 404);
-
     const body = await c.req.json();
+    const expectedUpdatedAt =
+      typeof body?.expectedUpdatedAt === 'string' ? body.expectedUpdatedAt : undefined;
     const parsed = UpdateJobPostingInputSchema.safeParse(body);
     if (!parsed.success) {
       return c.json({ error: 'Validation failed', details: parsed.error.flatten() }, 400);
     }
 
-    const now = new Date().toISOString();
-    const nextStage = parsed.data.stage ?? existing.stage;
-    let nextAppliedAt =
-      parsed.data.appliedAt !== undefined ? parsed.data.appliedAt : existing.appliedAt;
-    if (nextStage === 'applied' && !nextAppliedAt) {
-      nextAppliedAt = now;
+    const outcome = await withTransaction(db, async () => {
+      const [existing] = await db.select().from(jobPostings).where(eq(jobPostings.id, id));
+      if (!existing) return { status: 404 as const };
+      if (expectedUpdatedAt && existing.updatedAt !== expectedUpdatedAt) {
+        const [enrichedExisting] = await enrichJobPostings([existing]);
+        return { status: 409 as const, current: enrichedExisting };
+      }
+
+      const now = new Date().toISOString();
+      const nextStage = parsed.data.stage ?? existing.stage;
+      let nextAppliedAt =
+        parsed.data.appliedAt !== undefined ? parsed.data.appliedAt : existing.appliedAt;
+      if (nextStage === 'applied' && !nextAppliedAt) {
+        nextAppliedAt = now;
+      }
+
+      await db
+        .update(jobPostings)
+        .set({
+          companyId: parsed.data.companyId ?? existing.companyId,
+          title: parsed.data.title?.trim() ?? existing.title,
+          stage: nextStage,
+          url: parsed.data.url !== undefined ? parsed.data.url.trim() : existing.url,
+          location:
+            parsed.data.location !== undefined ? parsed.data.location.trim() : existing.location,
+          compensation:
+            parsed.data.compensation !== undefined
+              ? parsed.data.compensation.trim()
+              : existing.compensation,
+          description: parsed.data.description ?? existing.description,
+          notes: parsed.data.notes ?? existing.notes,
+          appliedAt: nextAppliedAt,
+          updatedAt: now,
+        })
+        .where(eq(jobPostings.id, id));
+
+      const [updated] = await db.select().from(jobPostings).where(eq(jobPostings.id, id));
+      const [enriched] = await enrichJobPostings([updated]);
+      return { status: 200 as const, record: enriched };
+    });
+
+    if (outcome.status === 404) return c.json({ error: 'Job posting not found' }, 404);
+    if (outcome.status === 409) {
+      return c.json(
+        { error: 'Job posting was modified externally', current: outcome.current },
+        409
+      );
     }
-
-    await db
-      .update(jobPostings)
-      .set({
-        companyId: parsed.data.companyId ?? existing.companyId,
-        title: parsed.data.title?.trim() ?? existing.title,
-        stage: nextStage,
-        url: parsed.data.url !== undefined ? parsed.data.url.trim() : existing.url,
-        location:
-          parsed.data.location !== undefined ? parsed.data.location.trim() : existing.location,
-        compensation:
-          parsed.data.compensation !== undefined
-            ? parsed.data.compensation.trim()
-            : existing.compensation,
-        description: parsed.data.description ?? existing.description,
-        notes: parsed.data.notes ?? existing.notes,
-        appliedAt: nextAppliedAt,
-        updatedAt: now,
-      })
-      .where(eq(jobPostings.id, id));
-
-    const [updated] = await db.select().from(jobPostings).where(eq(jobPostings.id, id));
-    const [enriched] = await enrichJobPostings([updated]);
-    return c.json(enriched);
+    return c.json(outcome.record);
   });
 
   app.delete('/api/jobs/:id', async (c) => {
@@ -1085,13 +1306,22 @@ export function createApp(db: StudioDb, options: CreateAppOptions = {}) {
     const [roleResume] = await db.select().from(resumes).where(eq(resumes.id, job.resumeId));
     if (!roleResume) return c.json({ error: 'Role resume not found' }, 404);
 
+    let coverTitle = '';
+    let coverCompany = '';
     let coverMarkdown = '';
+    let coverAttachedIds: string[] = [];
     if (job.coverLetterId) {
       const [cl] = await db
         .select()
         .from(coverLetters)
         .where(eq(coverLetters.id, job.coverLetterId));
-      if (cl) coverMarkdown = cl.bodyMarkdown;
+      if (cl) {
+        coverTitle = cl.title;
+        coverCompany = cl.company;
+        coverMarkdown = cl.bodyMarkdown;
+      }
+      const coverAtts = await listAttachedLetters('cover_letter', job.coverLetterId);
+      coverAttachedIds = coverAtts.map((a) => a.id);
     }
 
     const attached = await listAttachedLetters('resume', job.resumeId);
@@ -1104,8 +1334,11 @@ export function createApp(db: StudioDb, options: CreateAppOptions = {}) {
       label: parsed.data.label.trim(),
       dataJson: roleResume.dataJson,
       configJson: roleResume.configJson,
+      coverLetterTitle: coverTitle,
+      coverLetterCompany: coverCompany,
       coverLetterMarkdown: coverMarkdown,
       attachedLetterIdsJson: JSON.stringify(attached.map((a) => a.id)),
+      coverLetterAttachedLetterIdsJson: JSON.stringify(coverAttachedIds),
       createdAt: now,
     });
 
@@ -1120,45 +1353,103 @@ export function createApp(db: StudioDb, options: CreateAppOptions = {}) {
     const jobId = c.req.param('id');
     const snapshotId = c.req.param('snapshotId');
 
-    const [job] = await db.select().from(jobPostings).where(eq(jobPostings.id, jobId));
-    if (!job) return c.json({ error: 'Job posting not found' }, 404);
+    const outcome = await withTransaction(db, async () => {
+      const [job] = await db.select().from(jobPostings).where(eq(jobPostings.id, jobId));
+      if (!job) return { status: 404 as const, error: 'Job posting not found' };
 
-    const [snap] = await db
-      .select()
-      .from(resumeSnapshots)
-      .where(and(eq(resumeSnapshots.id, snapshotId), eq(resumeSnapshots.jobPostingId, jobId)));
-    if (!snap) return c.json({ error: 'Snapshot not found' }, 404);
+      const [snap] = await db
+        .select()
+        .from(resumeSnapshots)
+        .where(and(eq(resumeSnapshots.id, snapshotId), eq(resumeSnapshots.jobPostingId, jobId)));
+      if (!snap) return { status: 404 as const, error: 'Snapshot not found' };
 
-    const now = new Date().toISOString();
-    await db
-      .update(resumes)
-      .set({
-        dataJson: snap.dataJson,
-        configJson: snap.configJson,
-        updatedAt: now,
-      })
-      .where(eq(resumes.id, job.resumeId));
-
-    let restoredCover: CoverLetterRecord | null = null;
-    if (job.coverLetterId) {
+      const now = new Date().toISOString();
       await db
-        .update(coverLetters)
+        .update(resumes)
         .set({
-          bodyMarkdown: snap.coverLetterMarkdown,
+          dataJson: snap.dataJson,
+          configJson: snap.configJson,
           updatedAt: now,
         })
-        .where(eq(coverLetters.id, job.coverLetterId));
-      const [cl] = await db
-        .select()
-        .from(coverLetters)
-        .where(eq(coverLetters.id, job.coverLetterId));
-      if (cl) restoredCover = toCoverLetterRecord(cl);
-    }
+        .where(eq(resumes.id, job.resumeId));
 
-    const [restoredResume] = await db.select().from(resumes).where(eq(resumes.id, job.resumeId));
+      // Restore resume recommendation attachments (only IDs that still exist in library)
+      const validRecIds = new Set(
+        (await db.select({ id: recommendationLetters.id }).from(recommendationLetters)).map(
+          (r) => r.id
+        )
+      );
+      const restoreAttachments = async (targetType: AttachmentTargetType, targetId: string, ids: string[]) => {
+        await db
+          .delete(documentAttachments)
+          .where(
+            and(
+              eq(documentAttachments.targetType, targetType),
+              eq(documentAttachments.targetId, targetId)
+            )
+          );
+        const filtered = Array.from(new Set(ids)).filter((id) => validRecIds.has(id));
+        for (let i = 0; i < filtered.length; i++) {
+          await db.insert(documentAttachments).values({
+            id: crypto.randomUUID(),
+            targetType,
+            targetId,
+            letterId: filtered[i],
+            position: i,
+            createdAt: now,
+          });
+        }
+      };
+
+      await restoreAttachments('resume', job.resumeId, parseIdArrayJson(snap.attachedLetterIdsJson));
+
+      let restoredCover: CoverLetterRecord | null = null;
+      if (job.coverLetterId) {
+        const [existingCl] = await db
+          .select()
+          .from(coverLetters)
+          .where(eq(coverLetters.id, job.coverLetterId));
+        if (existingCl) {
+          await db
+            .update(coverLetters)
+            .set({
+              title: snap.coverLetterTitle || existingCl.title,
+              company: snap.coverLetterCompany || existingCl.company,
+              bodyMarkdown: snap.coverLetterMarkdown,
+              updatedAt: now,
+            })
+            .where(eq(coverLetters.id, job.coverLetterId));
+          await restoreAttachments(
+            'cover_letter',
+            job.coverLetterId,
+            parseIdArrayJson(snap.coverLetterAttachedLetterIdsJson)
+          );
+          const [cl] = await db
+            .select()
+            .from(coverLetters)
+            .where(eq(coverLetters.id, job.coverLetterId));
+          if (cl) restoredCover = toCoverLetterRecord(cl);
+        }
+      }
+
+      const [restoredResume] = await db.select().from(resumes).where(eq(resumes.id, job.resumeId));
+      return {
+        status: 200 as const,
+        resume: toResumeRecord(restoredResume),
+        coverLetter: restoredCover,
+      };
+    });
+
+    if (outcome.status === 404) return c.json({ error: outcome.error }, 404);
+    eventBus.emit('resumes', outcome.resume.id, 'http');
+    eventBus.emit('attachments', outcome.resume.id, 'http');
+    if (outcome.coverLetter) {
+      eventBus.emit('cover_letters', outcome.coverLetter.id, 'http');
+      eventBus.emit('attachments', outcome.coverLetter.id, 'http');
+    }
     return c.json({
-      resume: toResumeRecord(restoredResume),
-      coverLetter: restoredCover,
+      resume: outcome.resume,
+      coverLetter: outcome.coverLetter,
     });
   });
 
@@ -1209,29 +1500,45 @@ export function createApp(db: StudioDb, options: CreateAppOptions = {}) {
 
   app.put('/api/cover-letters/:id', async (c) => {
     const id = c.req.param('id');
-    const [existing] = await db.select().from(coverLetters).where(eq(coverLetters.id, id));
-    if (!existing) return c.json({ error: 'Cover letter not found' }, 404);
-
     const body = await c.req.json();
+    const expectedUpdatedAt =
+      typeof body?.expectedUpdatedAt === 'string' ? body.expectedUpdatedAt : undefined;
     const parsed = UpdateCoverLetterInputSchema.safeParse(body);
     if (!parsed.success) {
       return c.json({ error: 'Validation failed', details: parsed.error.flatten() }, 400);
     }
 
-    const now = new Date().toISOString();
-    await db
-      .update(coverLetters)
-      .set({
-        resumeId: parsed.data.resumeId ?? existing.resumeId,
-        title: parsed.data.title ?? existing.title,
-        company: parsed.data.company ?? existing.company,
-        bodyMarkdown: parsed.data.bodyMarkdown ?? existing.bodyMarkdown,
-        updatedAt: now,
-      })
-      .where(eq(coverLetters.id, id));
+    const outcome = await withTransaction(db, async () => {
+      const [existing] = await db.select().from(coverLetters).where(eq(coverLetters.id, id));
+      if (!existing) return { status: 404 as const };
+      if (expectedUpdatedAt && existing.updatedAt !== expectedUpdatedAt) {
+        return { status: 409 as const, current: toCoverLetterRecord(existing) };
+      }
 
-    const [updated] = await db.select().from(coverLetters).where(eq(coverLetters.id, id));
-    return c.json(toCoverLetterRecord(updated));
+      const now = new Date().toISOString();
+      await db
+        .update(coverLetters)
+        .set({
+          resumeId: parsed.data.resumeId ?? existing.resumeId,
+          title: parsed.data.title ?? existing.title,
+          company: parsed.data.company ?? existing.company,
+          bodyMarkdown: parsed.data.bodyMarkdown ?? existing.bodyMarkdown,
+          updatedAt: now,
+        })
+        .where(eq(coverLetters.id, id));
+
+      const [updated] = await db.select().from(coverLetters).where(eq(coverLetters.id, id));
+      return { status: 200 as const, record: toCoverLetterRecord(updated) };
+    });
+
+    if (outcome.status === 404) return c.json({ error: 'Cover letter not found' }, 404);
+    if (outcome.status === 409) {
+      return c.json(
+        { error: 'Cover letter was modified externally', current: outcome.current },
+        409
+      );
+    }
+    return c.json(outcome.record);
   });
 
   app.delete('/api/cover-letters/:id', async (c) => {
