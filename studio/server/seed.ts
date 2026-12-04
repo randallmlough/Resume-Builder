@@ -63,7 +63,7 @@ export function loadRepoResumeAndConfig(): { data: ResumeData; config: ResumeCon
 
   const parsedResume = ResumeDataSchema.parse(rawResume);
 
-  // Mirror Go's PHONE_NUMBER / EMAIL overrides if present in env or .env
+  // Apply PHONE_NUMBER / EMAIL overrides if present in env or .env
   const dotEnv = readDotEnvOverrides();
   const phone = process.env.PHONE_NUMBER || dotEnv.PHONE_NUMBER;
   const email = process.env.EMAIL || dotEnv.EMAIL;
