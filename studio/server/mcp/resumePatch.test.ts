@@ -4,7 +4,7 @@ import { applyResumePatches } from './resumePatch.js';
 
 describe('applyResumePatches', () => {
   const baseData = ResumeDataSchema.parse({
-    name: 'Randall Lough',
+    name: 'Jordan Rivera',
     contact: { email: 'me@example.com', phone: '555-1111' },
     summary: 'Original summary',
     experience: [

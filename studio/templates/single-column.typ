@@ -1,5 +1,4 @@
-// Single-column Resume Template — Typst port of templates/single-column.tmpl
-// Tuned to match dist/resume.pdf (LuaLaTeX + Merriweather / Merriweather Sans)
+// Single-column Resume Template (Typst + Merriweather / Merriweather Sans)
 
 #let data = json("/resume.json")
 #let cfg = json("/config.json")
@@ -84,7 +83,7 @@
   ]
 }
 
-// Custom bullet list matching LaTeX \resumeItem
+// Custom bullet list for resume items
 #let bullet-list(items) = {
   if items.len() > 0 {
     v(3pt)

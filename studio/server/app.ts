@@ -179,6 +179,7 @@ function toSnapshotRecord(row: ResumeSnapshotRow): ResumeSnapshotRecord {
 export interface CreateAppOptions {
   uploadsDir?: string;
   eventBus?: StudioEventBus;
+  repoRoot?: string;
 }
 
 export function createApp(db: StudioDb, options: CreateAppOptions = {}) {
@@ -575,7 +576,7 @@ export function createApp(db: StudioDb, options: CreateAppOptions = {}) {
   });
 
   app.post('/api/seed-from-repo', async (c) => {
-    const { data, config } = loadRepoResumeAndConfig();
+    const { data, config } = loadRepoResumeAndConfig(options.repoRoot);
     const now = new Date().toISOString();
     const id = crypto.randomUUID();
     const stamp = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });

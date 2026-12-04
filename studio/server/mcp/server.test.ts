@@ -52,13 +52,13 @@ describe('Resume Studio MCP Server (Streamable HTTP /mcp)', () => {
   it('supports initialize, tools/list, resources, prompts, full agentic CRUD + auto-snapshots, and SSE event bus', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-mcp-test-'));
     const { db, sqlite } = createDatabase(':memory:');
-    await seedIfEmpty(db);
+    await seedIfEmpty(db, tmpDir);
 
     const eventBus = new StudioEventBus();
     const events: StudioChangeEvent[] = [];
     const unsub = eventBus.subscribe((ev) => events.push(ev));
 
-    const app = createApp(db, { uploadsDir: tmpDir, eventBus });
+    const app = createApp(db, { uploadsDir: tmpDir, repoRoot: tmpDir, eventBus });
 
     try {
       // 1. Initialize handshake
@@ -103,7 +103,7 @@ describe('Resume Studio MCP Server (Streamable HTTP /mcp)', () => {
       });
       expect(masterRes.error).toBeUndefined();
       const masterPayload = JSON.parse(masterRes.result.contents[0].text);
-      expect(masterPayload.data.name).toBe('Randall Lough');
+      expect(masterPayload.data.name).toBe('Your Name');
 
       // 4. Create company & role posting via MCP
       const companyResult = parseToolJson(

@@ -1,159 +1,75 @@
-# Resume Builder
+# Resume Studio
 
-A modern resume builder that generates professional PDFs from structured JSON data using Go and LaTeX.
+A local web application for tailoring resumes, writing cover letters, managing recommendation letter attachments, and tracking job applications — powered by in-browser **Typst WASM** live PDF rendering and a **Hono + SQLite** backend.
 
 ## Features
 
-- **JSON-driven**: Define your resume data in a structured, version-controllable format
-- **Professional typography**: Uses LuaTeX with Merriweather fonts for elegant output
-- **Template-based**: Easily customizable LaTeX templates
-- **Docker-powered**: Consistent PDF generation across environments
-- **Schema validation**: JSON Schema ensures data integrity
-- **Multiple fonts**: Support for serif headings and sans-serif body text
+- **Live Typst WASM Preview & PDF Export**: Real-time resume and cover letter typesetting in the browser using bundled Merriweather and Merriweather Sans fonts (`studio/templates/`).
+- **Master Resume & Role-Specific Tailoring**: Manage a master profile (seeded with a starter template or an optional local `resume.json` and `config.yml`), fork tailored resumes per job posting, sync updates from master, and freeze immutable snapshots.
+- **Visual, JSON & WYSIWYG Editors**: Edit resume data via structured forms or a CodeMirror JSON editor, customize styling/section visibility, and draft cover letters with a Tiptap WYSIWYG editor.
+- **Recommendation Letter Attachments**: Upload PDF or image recommendation letters, attach and reorder them on resumes or cover letters, and merge them into exported PDFs.
+- **Job Pipeline & Contacts CRM**: Organize companies, multi-role job postings on a Kanban board, and company/role contacts.
 
 ## Quick Start
 
-1. **Edit your resume data**:
-   ```bash
-   # Edit resume.json with your information
-   vim resume.json
-   ```
-
-2. **Generate PDF**:
-   ```bash
-   make build
-   ```
-
-Your PDF will be generated in `dist/resume.pdf`.
-
-## Commands
-
-```bash
-make build          # Generate LaTeX and compile to PDF
-make gen             # Generate LaTeX from JSON only  
-make create_pdf      # Compile existing LaTeX to PDF only
-make clean           # Remove generated files
-make fonts           # List available fonts in Docker
-make build_image     # Rebuild Docker image
-```
-
-## Resume Structure
-
-The resume is defined in `resume.json` with the following sections:
-
-- **Personal info**: Name, contact details
-- **Summary**: Professional overview
-- **Experience**: Work history with multiple positions per company
-- **Projects**: Personal/professional projects with technologies
-- **Education**: Academic background
-- **Skills**: Technical skills organized by category
-
-### Example Structure
-
-```json
-{
-  "name": "Your Name",
-  "contact": {
-    "email": "you@example.com",
-    "phone": "123-456-7890",
-    "linkedin": "linkedin.com/in/yourprofile",
-    "github": "github.com/yourusername"
-  },
-  "summary": "Professional summary...",
-  "experience": [
-    {
-      "company": "Company Name",
-      "hide": false,
-      "location": "City, State",
-      "positions": [
-        {
-          "title": "Job Title",
-          "startDate": "Month Year",
-          "endDate": "Month Year",
-          "responsibilities": [
-            "Responsibility 1",
-            "Responsibility 2"
-          ]
-        }
-      ]
-    }
-  ],
-  "skills": [
-    {
-      "name": "JavaScript",
-      "level": "Advanced",
-      "years": "5 years",
-      "category": "Programming Languages"
-    }
-  ]
-}
-```
-
-Set `"hide": true` on an experience, project, or education item to exclude that entry from generated resumes while keeping the data in `resume.json` for later versions.
-
-## Customization
-
-### Fonts
-
-The system uses LuaTeX with fontspec for font management:
-- **Headings**: Merriweather (serif)
-- **Body text**: Merriweather Sans
-- **Accent color**: `#1f79c7` (blue)
-
-To change fonts, edit `templates/single-column.tmpl`:
-```latex
-\setmainfont{Your Font Name}
-\newfontfamily\headingfont{Your Heading Font}
-```
-
-### Colors
-
-Define custom colors in the template:
-```latex
-\definecolor{accentColor}{HTML}{1f79c7}
-```
-
-### Layout
-
-Modify `templates/single-column.tmpl` to customize:
-- Section formatting
-- Spacing and margins
-- Text sizes and styles
-
-## Text Formatting
-
-The system supports:
-- **Line breaks**: Use `\n` in JSON strings
-- **Special characters**: `%`, `&`, `$`, etc. are automatically escaped
-- **LaTeX formatting**: Bold, italic, and other LaTeX commands work in templates
-
-## Development
-
 ### Prerequisites
 
-- Go 1.21+
-- Docker
-- Make
+- Node.js 22.13+ (uses built-in `node:sqlite`)
+- pnpm
 
-### Architecture
+### Run Locally
 
-1. **JSON data** (`resume.json`) → Go structs
-2. **Go template** (`templates/single-column.tmpl`) processes data
-3. **LaTeX generation** with special character escaping
-4. **Docker compilation** using LuaTeX
-5. **PDF output** in `dist/` directory
+1. **(Optional) Configure private contact overrides**:
+   Copy `.env.example` to `.env` at the repo root if `resume.json` redacts your email or phone number:
+   ```bash
+   cp .env.example .env
+   ```
 
-### Adding New Features
+2. **Install dependencies and start the dev servers**:
+   ```bash
+   cd studio
+   pnpm install
+   pnpm dev
+   ```
 
-1. Update Go structs in `resume.go`
-2. Modify template in `templates/single-column.tmpl`
-3. Update JSON schema in `resume.schema.json`
-4. Test with `make build`
+- Web UI (Vite): `http://localhost:5173`
+- API server (Hono): `http://localhost:8787`
 
-## Schema Validation
+On first start with an empty database, the server seeds a starter **Master Resume** and sample cover letter using `config.yml` (or your own gitignored local `resume.json` at the repo root if present, applying `PHONE_NUMBER` and `EMAIL` from `.env` or environment variables when those fields are empty or `"REDACTED"`). You can also import or export `resume.json` directly from the UI.
 
-The project includes `resume.schema.json` for data validation. Most IDEs will automatically validate your `resume.json` file and provide:
-- Autocomplete for field names
-- Type checking
-- Required field validation
-- Enum value suggestions
+## Scripts (`studio/`)
+
+```bash
+pnpm dev          # Run Hono API server and Vite dev server concurrently
+pnpm dev:server   # Run Hono API server only (tsx watch)
+pnpm dev:client   # Run Vite dev server only
+pnpm build        # Build client into studio/dist/client and typecheck
+pnpm start        # Serve API and built client in production mode (port 8787)
+pnpm typecheck    # Run TypeScript type checking
+pnpm test         # Run Vitest suite
+```
+
+## Environment Variables
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `PORT` | `8787` | Port for the Hono API / production web server |
+| `DATABASE_PATH` | `studio/data/studio.db` | Path to the SQLite database file |
+| `PHONE_NUMBER` | — | Overrides missing or `"REDACTED"` `contact.phone` during repo seeding |
+| `EMAIL` | — | Overrides missing or `"REDACTED"` `contact.email` during repo seeding |
+
+## Project Layout
+
+```text
+.
+├── resume.schema.json   # JSON Schema for optional local resume.json validation & autocomplete
+├── config.yml           # Default visual & section-visibility config for seeding
+├── .env.example         # Example contact override environment variables
+└── studio/
+    ├── client/          # React 19 + Tailwind + Tiptap + CodeMirror + Typst WASM worker
+    ├── server/          # Hono API server, Drizzle + node:sqlite schema, repo seeder
+    ├── shared/          # Shared Zod schemas, diffing, cover letter & markdown-to-Typst helpers
+    ├── templates/       # Typst templates (single-column.typ, cover-letter.typ)
+    ├── public/fonts/    # Bundled Merriweather & Merriweather Sans TTF fonts
+    └── scripts/         # Font download helper (fetch-fonts.mjs)
+```

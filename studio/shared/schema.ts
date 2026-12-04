@@ -52,7 +52,7 @@ export const EducationSchema = z.object({
   gpa: z.string().optional().default(''),
 });
 
-// Supports object, [name, years], or plain string format like the Go implementation
+// Supports object, [name, years], or plain string skill format
 export const SkillObjectSchema = z.object({
   name: z.string().default(''),
   level: z.string().optional().default(''),

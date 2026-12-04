@@ -1,41 +1,17 @@
-# Archieve
-Archieve/
+# Environment & personal resume data
+.env
+resume.json
 
-## Core latex/pdflatex auxiliary files:
-*.aux
-*.lof
-*.log
-*.lot
-*.fls
-*.out
-*.toc
-*.fmt
-*.fot
-*.cb
-*.cb2
-.*.lb
-
-# github action result
-semicolon_delimited_script
-
-dist/**
-!.gitkeep
-
+# OS & editor files
 .idea
 .DS_Store
-.env
 
-# can remove from here if using Overleaf or if private repo. Excluding for public repo since it includes personal info
-resume.tex
-
-# temporarly ignoring claude notes
+# Local notes & planning artifacts
 CLAUDE.md
-data/
-
-# Local planning artifacts
 /docs/.local/
 
-# SQLite databases
+# Runtime data & SQLite databases
+data/
 *.db
 *.db-shm
 *.db-wal
