@@ -4,17 +4,17 @@ import { computeResumeDiffs, pullUpdatesFromMaster } from './resumeDiff.js';
 
 describe('resumeDiff & Master sync', () => {
   const master = ResumeDataSchema.parse({
-    name: 'Randall Lough',
+    name: 'Alex Rivera',
     summary: 'Master summary',
     experience: [
-      { company: 'Duckbill', hide: false, positions: [{ title: 'Senior SWE', startDate: '2025', endDate: '2026', responsibilities: ['Master bullet'] }] },
-      { company: 'Beam', hide: false, positions: [{ title: 'SWE', startDate: '2021', endDate: '2023', responsibilities: ['Built CLI'] }] },
+      { company: 'Northwind Labs', hide: false, positions: [{ title: 'Senior SWE', startDate: '2023', endDate: 'Present', responsibilities: ['Master bullet'] }] },
+      { company: 'Contoso Cloud', hide: false, positions: [{ title: 'SWE', startDate: '2020', endDate: '2022', responsibilities: ['Built CLI'] }] },
     ],
     projects: [
-      { name: 'Camelot', hide: false, items: ['SwiftUI'] },
-      { name: 'Don\'t Forget', hide: true, items: ['PowerSync'] },
+      { name: 'Pulse Tracker', hide: false, items: ['TypeScript'] },
+      { name: 'Task Sync', hide: true, items: ['SQLite'] },
     ],
-    education: [{ institution: 'UA', degree: 'BS', startDate: '2009', endDate: '2012', hide: false }],
+    education: [{ institution: 'State University', degree: 'BS', startDate: '2016', endDate: '2020', hide: false }],
     skills: [{ name: 'TypeScript', category: 'Programming Languages' }],
   });
 
@@ -36,15 +36,15 @@ describe('resumeDiff & Master sync', () => {
     const diffs = computeResumeDiffs(master, DEFAULT_CONFIG, roleData, roleConfig);
     expect(diffs.map((d) => d.area)).toContain('Summary');
     expect(diffs.map((d) => d.area)).toContain('Colors');
-    expect(diffs.some((d) => d.detail === 'Hidden: Beam')).toBe(true);
-    expect(diffs.some((d) => d.detail === 'Shown: Don\'t Forget')).toBe(true);
+    expect(diffs.some((d) => d.detail === 'Hidden: Contoso Cloud')).toBe(true);
+    expect(diffs.some((d) => d.detail === 'Shown: Task Sync')).toBe(true);
   });
 
   it('pulls updated bullets from Master while preserving role visibility overrides and summary', () => {
     const updatedMaster = ResumeDataSchema.parse({
       ...master,
       experience: [
-        { ...master.experience[0], positions: [{ title: 'Senior SWE', startDate: '2025', endDate: '2026', responsibilities: ['Updated Master bullet'] }] },
+        { ...master.experience[0], positions: [{ title: 'Senior SWE', startDate: '2023', endDate: 'Present', responsibilities: ['Updated Master bullet'] }] },
         master.experience[1],
       ],
     });

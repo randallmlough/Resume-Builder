@@ -1,4 +1,4 @@
-// Cover Letter Template — Typst port of templates/cover-letter.tmpl
+// Cover Letter Template (Typst)
 // Reads /resume.json, /config.json, and includes /cover-letter-body.typ from the virtual filesystem.
 
 #let data = json("/resume.json")
@@ -68,7 +68,7 @@
 #v(18pt)
 
 // ==========================================
-// BODY (Merriweather serif, matching cover-letter.tmpl)
+// BODY (Merriweather serif)
 // ==========================================
 #set text(font: serif-font, size: 10.6pt, fill: rgb("#1a1a1a"))
 #set par(first-line-indent: 0pt, spacing: 12pt, leading: 0.72em, justify: false)
