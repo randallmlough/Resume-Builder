@@ -83,6 +83,9 @@ export function App() {
   const [resumeTab, setResumeTab] = useState<ResumeTab>('visual');
   const [coverLetterTab, setCoverLetterTab] = useState<CoverLetterTab>('write');
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'dirty' | 'error'>('saved');
+  const [sseConnected, setSseConnected] = useState(false);
+  const [lastAgentSyncAt, setLastAgentSyncAt] = useState<string | null>(null);
+  const [agentSyncToast, setAgentSyncToast] = useState<string | null>(null);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -263,6 +266,189 @@ export function App() {
       cancelled = true;
     };
   }, [activeJob?.id]);
+
+  // Keep latest active IDs & save state in a ref so the SSE listener never reconnects on navigation
+  const liveSyncRefs = useRef({
+    saveStatus,
+    view,
+    activeCompanyId,
+    activeJobId: activeJob?.id ?? null,
+    activeResumeId: activeResume?.id ?? null,
+    activeLetterId: activeLetter?.id ?? null,
+  });
+  liveSyncRefs.current = {
+    saveStatus,
+    view,
+    activeCompanyId,
+    activeJobId: activeJob?.id ?? null,
+    activeResumeId: activeResume?.id ?? null,
+    activeLetterId: activeLetter?.id ?? null,
+  };
+
+  // Live Server-Sent Events subscription so MCP agent edits reflect immediately in the UI
+  useEffect(() => {
+    if (typeof EventSource === 'undefined') return;
+    let closed = false;
+    let refreshTimer: number | null = null;
+    let toastTimer: number | null = null;
+    let pendingResources = new Set<string>();
+
+    const es = new EventSource('/api/events');
+
+    const flushRefresh = async () => {
+      if (closed) return;
+      const resources = pendingResources;
+      pendingResources = new Set<string>();
+      const state = liveSyncRefs.current;
+      const isEditingLocally = state.saveStatus === 'dirty' || state.saveStatus === 'saving';
+
+      try {
+        const [
+          loadedResumes,
+          loadedLetters,
+          loadedRecs,
+          loadedCompanies,
+          loadedJobs,
+          loadedContacts,
+        ] = await Promise.all([
+          api.listResumes(),
+          api.listCoverLetters(),
+          api.listRecommendations(),
+          api.listCompanies(),
+          api.listJobs(),
+          api.listContacts(),
+        ]);
+        if (closed) return;
+
+        // Preserve any locally-dirty active entity while syncing everything else
+        setResumes((prev) => {
+          if (!isEditingLocally || !state.activeResumeId) return loadedResumes;
+          const localActive = prev.find((r) => r.id === state.activeResumeId);
+          if (!localActive) return loadedResumes;
+          return loadedResumes.map((r) => (r.id === localActive.id ? localActive : r));
+        });
+        setLetters((prev) => {
+          if (!isEditingLocally || !state.activeLetterId) return loadedLetters;
+          const localActive = prev.find((l) => l.id === state.activeLetterId);
+          if (!localActive) return loadedLetters;
+          return loadedLetters.map((l) => (l.id === localActive.id ? localActive : l));
+        });
+        setJobs((prev) => {
+          if (!isEditingLocally || !state.activeJobId) return loadedJobs;
+          const localActive = prev.find((j) => j.id === state.activeJobId);
+          if (!localActive) return loadedJobs;
+          return loadedJobs.map((j) => (j.id === localActive.id ? localActive : j));
+        });
+        setCompanies(loadedCompanies);
+        setRecommendations(loadedRecs);
+        setContacts(loadedContacts);
+
+        // If the active role or company was deleted externally, fall back cleanly to Kanban
+        if (state.view === 'role' && state.activeJobId) {
+          if (!loadedJobs.some((j) => j.id === state.activeJobId)) {
+            setActiveJobId(null);
+            setView('kanban');
+          } else {
+            const [snaps, linkedContacts] = await Promise.all([
+              api.listSnapshots(state.activeJobId),
+              api.listJobContacts(state.activeJobId),
+            ]);
+            if (!closed) {
+              setSnapshots(snaps);
+              setRoleContacts(linkedContacts);
+            }
+          }
+        } else if (state.view === 'company' && state.activeCompanyId) {
+          if (!loadedCompanies.some((c) => c.id === state.activeCompanyId)) {
+            setActiveCompanyId(null);
+            setView('kanban');
+          }
+        }
+
+        // Refresh attachments for currently viewed documents if relevant
+        if (
+          resources.has('attachments') ||
+          resources.has('recommendations') ||
+          resources.has('all') ||
+          resources.has('jobs')
+        ) {
+          if (state.activeResumeId) {
+            api
+              .listAttachments('resume', state.activeResumeId)
+              .then((rows) => {
+                if (!closed) setResumeAttachments(rows);
+              })
+              .catch(() => {});
+          }
+          if (state.activeLetterId) {
+            api
+              .listAttachments('cover_letter', state.activeLetterId)
+              .then((rows) => {
+                if (!closed) setCoverLetterAttachments(rows);
+              })
+              .catch(() => {});
+          }
+        }
+      } catch {
+        // Ignore transient network errors; next event or manual action will resync
+      }
+    };
+
+    const handleConnected = () => {
+      if (!closed) setSseConnected(true);
+    };
+
+    const handleChange = (event: MessageEvent) => {
+      if (closed) return;
+      try {
+        const parsed = JSON.parse(event.data) as {
+          resource?: string;
+          source?: string;
+          timestamp?: string;
+        };
+        pendingResources.add(parsed.resource ?? 'all');
+        if (parsed.source === 'mcp') {
+          setLastAgentSyncAt(parsed.timestamp ?? new Date().toISOString());
+          const labelMap: Record<string, string> = {
+            companies: 'companies',
+            jobs: 'job postings',
+            resumes: 'resume',
+            cover_letters: 'cover letter',
+            contacts: 'contacts',
+            attachments: 'attachments',
+            snapshots: 'snapshots',
+          };
+          const label = labelMap[parsed.resource ?? ''] ?? 'workspace';
+          setAgentSyncToast(`Agent updated ${label}`);
+          if (toastTimer) window.clearTimeout(toastTimer);
+          toastTimer = window.setTimeout(() => {
+            if (!closed) setAgentSyncToast(null);
+          }, 3200);
+        }
+      } catch {
+        pendingResources.add('all');
+      }
+
+      if (refreshTimer) window.clearTimeout(refreshTimer);
+      refreshTimer = window.setTimeout(() => {
+        void flushRefresh();
+      }, 150);
+    };
+
+    es.onopen = handleConnected;
+    es.addEventListener('connected', handleConnected);
+    es.addEventListener('change', handleChange as EventListener);
+    es.onerror = () => {
+      if (!closed) setSseConnected(false);
+    };
+
+    return () => {
+      closed = true;
+      if (refreshTimer) window.clearTimeout(refreshTimer);
+      if (toastTimer) window.clearTimeout(toastTimer);
+      es.close();
+    };
+  }, []);
 
   // Typst WASM live preview
   const preview = useTypst(
@@ -851,6 +1037,8 @@ export function App() {
           data={masterResume.data}
           config={masterResume.config}
           saveStatus={saveStatus}
+          sseConnected={sseConnected}
+          lastAgentSyncAt={lastAgentSyncAt}
           globalCoverLetters={globalCoverLetters}
           activeGlobalLetter={activeGlobalLetter}
           recommendations={recommendations}
@@ -1362,6 +1550,17 @@ export function App() {
         onClose={() => setNewJobModalOpen(false)}
         onCreate={handleCreateJob}
       />
+
+      {/* Subtle live toast when an MCP agent updates the workspace */}
+      {agentSyncToast && (
+        <div
+          role="status"
+          className="fixed bottom-4 right-4 z-50 flex items-center gap-2 px-3 py-2 rounded-lg bg-stone-900 text-white text-xs font-medium shadow-lg border border-stone-700/80"
+        >
+          <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+          <span>{agentSyncToast}</span>
+        </div>
+      )}
     </div>
   );
 }

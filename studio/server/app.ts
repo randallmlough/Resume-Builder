@@ -4,8 +4,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
+import { streamSSE } from 'hono/streaming';
 import { and, asc, desc, eq } from 'drizzle-orm';
 import { serveStatic } from '@hono/node-server/serve-static';
+import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { PDFDocument } from 'pdf-lib';
 import {
   ALLOWED_RECOMMENDATION_MIMES,
@@ -60,6 +62,8 @@ import {
   type ResumeSnapshotRow,
 } from './db/schema.js';
 import { loadRepoResumeAndConfig } from './seed.js';
+import { StudioEventBus, type StudioResource } from './events.js';
+import { createStudioMcpServer } from './mcp/server.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024; // 15 MB
@@ -174,18 +178,91 @@ function toSnapshotRecord(row: ResumeSnapshotRow): ResumeSnapshotRecord {
 
 export interface CreateAppOptions {
   uploadsDir?: string;
+  eventBus?: StudioEventBus;
 }
 
 export function createApp(db: StudioDb, options: CreateAppOptions = {}) {
   const uploadsDir = options.uploadsDir ?? path.resolve(__dirname, '../data/uploads');
+  const eventBus = options.eventBus ?? new StudioEventBus();
   fs.mkdirSync(uploadsDir, { recursive: true });
 
   const app = new Hono();
 
   app.use('/api/*', cors());
+  app.use('/mcp', cors());
 
   app.get('/api/health', (c) => {
-    return c.json({ status: 'ok', engine: 'typst-wasm', timestamp: new Date().toISOString() });
+    return c.json({
+      status: 'ok',
+      engine: 'typst-wasm',
+      mcp: '/mcp',
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  // ── Live SSE Event Stream for real-time agent/UI sync ─────────────────────
+  app.get('/api/events', (c) => {
+    return streamSSE(c, async (stream) => {
+      await stream.writeSSE({
+        event: 'connected',
+        data: JSON.stringify({ status: 'connected', timestamp: new Date().toISOString() }),
+      });
+
+      const unsubscribe = eventBus.subscribe((ev) => {
+        void stream.writeSSE({
+          event: 'change',
+          data: JSON.stringify(ev),
+        });
+      });
+
+      const heartbeat = setInterval(() => {
+        void stream.writeSSE({
+          event: 'ping',
+          data: String(Date.now()),
+        });
+      }, 25000);
+
+      await new Promise<void>((resolve) => {
+        stream.onAbort(() => {
+          clearInterval(heartbeat);
+          unsubscribe();
+          resolve();
+        });
+      });
+    });
+  });
+
+  app.post('/api/events/notify', async (c) => {
+    try {
+      const body = (await c.req.json()) as {
+        resource?: StudioResource;
+        id?: string;
+        source?: 'http' | 'mcp';
+      };
+      eventBus.emit(body.resource ?? 'all', body.id, body.source ?? 'mcp');
+      return c.json({ ok: true });
+    } catch {
+      return c.json({ error: 'Invalid event payload' }, 400);
+    }
+  });
+
+  // ── MCP Streamable HTTP Endpoint (/mcp) ───────────────────────────────────
+  app.all('/mcp', async (c) => {
+    const mcpServer = createStudioMcpServer(db, {
+      onChange: (resource, id) => {
+        eventBus.emit(resource, id, 'mcp');
+      },
+    });
+    const transport = new WebStandardStreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+      enableJsonResponse: true,
+    });
+    await mcpServer.connect(transport);
+    try {
+      return await transport.handleRequest(c.req.raw);
+    } finally {
+      await mcpServer.close().catch(() => {});
+    }
   });
 
   async function listAttachedLetters(

@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  Bot,
   Briefcase,
   Check,
   Code2,
@@ -35,6 +36,7 @@ import {
   type Skill,
 } from '@shared/schema';
 import { CoverLetterEditor } from './CoverLetterEditor';
+import { McpSettingsPanel } from './McpSettingsPanel';
 import { RecommendationsPanel } from './RecommendationsPanel';
 import { StylePanel } from './StylePanel';
 
@@ -46,12 +48,15 @@ type ProfileSection =
   | 'education'
   | 'cover-letters'
   | 'recommendations'
-  | 'style';
+  | 'style'
+  | 'mcp';
 
 interface ProfileSettingsPageProps {
   data: ResumeData;
   config: ResumeConfig;
   saveStatus: 'saved' | 'saving' | 'dirty' | 'error';
+  sseConnected: boolean;
+  lastAgentSyncAt: string | null;
   globalCoverLetters: CoverLetterRecord[];
   activeGlobalLetter: CoverLetterRecord | null;
   recommendations: RecommendationLetterRecord[];
@@ -96,6 +101,8 @@ export function ProfileSettingsPage({
   data,
   config,
   saveStatus,
+  sseConnected,
+  lastAgentSyncAt,
   globalCoverLetters,
   activeGlobalLetter,
   recommendations,
@@ -166,6 +173,12 @@ export function ProfileSettingsPage({
       badge: recommendations.length,
     },
     { id: 'style', label: 'Default Style', icon: <Palette className="w-4 h-4" /> },
+    {
+      id: 'mcp',
+      label: 'MCP & Agents',
+      icon: <Bot className="w-4 h-4" />,
+      badge: sseConnected ? 'Live' : 'Off',
+    },
   ];
 
   // Helpers for Experience / Projects / Skills / Education
@@ -1299,6 +1312,14 @@ export function ProfileSettingsPage({
                   <StylePanel config={config} onChange={onConfigChange} />
                 </div>
               </>
+            )}
+
+            {/* ── 9. MCP & AI AGENT ACCESS ───────────────────────────────── */}
+            {section === 'mcp' && (
+              <McpSettingsPanel
+                sseConnected={sseConnected}
+                lastAgentSyncAt={lastAgentSyncAt}
+              />
             )}
           </div>
         </main>
