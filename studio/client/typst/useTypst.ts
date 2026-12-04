@@ -130,24 +130,28 @@ export function useTypst(
     return () => window.clearTimeout(timer);
   }, [mode, data, config, coverLetterMarkdown]);
 
-  const compilePdf = useCallback(async (): Promise<Uint8Array> => {
-    if (!data || !config || !workerRef.current) {
-      throw new Error('Typst compiler not ready');
-    }
-    const id = ++reqIdRef.current;
-    return new Promise<Uint8Array>((resolve, reject) => {
-      pendingPdfRef.current.set(id, { resolve, reject });
-      const payload: WorkerCompileRequest = {
-        id,
-        type: 'compile-pdf',
-        mode,
-        resumeJson: JSON.stringify(data),
-        configJson: JSON.stringify(config),
-        coverLetterTypst: mode === 'cover-letter' ? markdownToTypst(coverLetterMarkdown) : undefined,
-      };
-      workerRef.current?.postMessage(payload);
-    });
-  }, [mode, data, config, coverLetterMarkdown]);
+  const compilePdf = useCallback(
+    async (targetMode: 'resume' | 'cover-letter' = mode): Promise<Uint8Array> => {
+      if (!data || !config || !workerRef.current) {
+        throw new Error('Typst compiler not ready');
+      }
+      const id = ++reqIdRef.current;
+      return new Promise<Uint8Array>((resolve, reject) => {
+        pendingPdfRef.current.set(id, { resolve, reject });
+        const payload: WorkerCompileRequest = {
+          id,
+          type: 'compile-pdf',
+          mode: targetMode,
+          resumeJson: JSON.stringify(data),
+          configJson: JSON.stringify(config),
+          coverLetterTypst:
+            targetMode === 'cover-letter' ? markdownToTypst(coverLetterMarkdown) : undefined,
+        };
+        workerRef.current?.postMessage(payload);
+      });
+    },
+    [mode, data, config, coverLetterMarkdown]
+  );
 
   return { ...state, compilePdf };
 }

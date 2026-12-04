@@ -62,14 +62,29 @@ function convertInline(text: string): string {
 export function markdownToTypst(markdown: string): string {
   const lines = markdown.replace(/\r\n/g, '\n').split('\n');
   const out: string[] = [];
-  let paragraphBuffer: string[] = [];
+  let paragraphBuffer: Array<{ text: string; hardBreak: boolean }> = [];
+  let inList = false;
 
   const flushParagraph = () => {
     if (paragraphBuffer.length > 0) {
-      const joined = paragraphBuffer.map((l) => convertInline(l.trim())).join(' ');
+      let joined = '';
+      for (let i = 0; i < paragraphBuffer.length; i++) {
+        const { text, hardBreak } = paragraphBuffer[i];
+        joined += convertInline(text.trim());
+        if (i < paragraphBuffer.length - 1) {
+          joined += hardBreak ? ' \\\n' : ' ';
+        }
+      }
       out.push(joined);
       out.push('');
       paragraphBuffer = [];
+    }
+  };
+
+  const endList = () => {
+    if (inList) {
+      out.push('');
+      inList = false;
     }
   };
 
@@ -78,12 +93,14 @@ export function markdownToTypst(markdown: string): string {
 
     if (trimmed === '') {
       flushParagraph();
+      endList();
       continue;
     }
 
     // Thematic break
     if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
       flushParagraph();
+      endList();
       out.push('#v(4pt)#line(length: 100%, stroke: 0.4pt + luma(160))#v(4pt)');
       out.push('');
       continue;
@@ -93,10 +110,13 @@ export function markdownToTypst(markdown: string): string {
     const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
     if (headingMatch) {
       flushParagraph();
+      endList();
       const level = headingMatch[1].length;
-      const sizes = ['12pt', '11pt', '10.5pt', '10pt'];
-      const size = sizes[level - 1] ?? '10pt';
-      out.push(`#block(sticky: true, below: 6pt)[#text(size: ${size}, weight: "bold")[${convertInline(headingMatch[2])}]]`);
+      const sizes = ['12pt', '11.2pt', '10.6pt', '10.3pt'];
+      const size = sizes[level - 1] ?? '10.3pt';
+      out.push(
+        `#block(sticky: true, above: 18pt, below: 8pt)[#text(size: ${size}, weight: "bold")[${convertInline(headingMatch[2])}]]`
+      );
       out.push('');
       continue;
     }
@@ -105,6 +125,7 @@ export function markdownToTypst(markdown: string): string {
     const ulMatch = rawLine.match(/^(\s*)[-*+]\s+(.+)$/);
     if (ulMatch) {
       flushParagraph();
+      inList = true;
       const indent = ' '.repeat(ulMatch[1].length);
       out.push(`${indent}- ${convertInline(ulMatch[2])}`);
       continue;
@@ -114,16 +135,19 @@ export function markdownToTypst(markdown: string): string {
     const olMatch = rawLine.match(/^(\s*)\d+\.\s+(.+)$/);
     if (olMatch) {
       flushParagraph();
+      inList = true;
       const indent = ' '.repeat(olMatch[1].length);
       out.push(`${indent}+ ${convertInline(olMatch[2])}`);
       continue;
     }
 
+    endList();
+
     // Hard line break with trailing two spaces
     if (rawLine.endsWith('  ')) {
-      paragraphBuffer.push(rawLine.trimEnd() + ' \\');
+      paragraphBuffer.push({ text: rawLine.trimEnd(), hardBreak: true });
     } else {
-      paragraphBuffer.push(rawLine);
+      paragraphBuffer.push({ text: rawLine, hardBreak: false });
     }
   }
 

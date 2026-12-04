@@ -4,7 +4,6 @@ import {
   Camera,
   Check,
   Code2,
-  Download,
   ExternalLink,
   FileJson,
   FileText,
@@ -37,7 +36,8 @@ import {
 } from '@shared/schema';
 import { api, ApiConflictError } from './api';
 import { useTypst } from './typst/useTypst';
-import { mergePdfWithAttachments } from './pdf/mergePdf';
+import { mergePdfsWithAttachments } from './pdf/mergePdf';
+import { ExportPdfButton, type PdfExportVariant } from './components/ExportPdfButton';
 import { WorkspaceSidebar, type WorkspaceView } from './components/WorkspaceSidebar';
 import { ProfileSettingsPage } from './components/ProfileSettingsPage';
 import { CompanyPage } from './components/CompanyPage';
@@ -171,6 +171,20 @@ export function App() {
   }, [view, activeJob, letters, scopedLetters, activeMasterLetterId]);
 
   const activeAttachments = mode === 'resume' ? resumeAttachments : coverLetterAttachments;
+
+  const fullAttachments = useMemo(() => {
+    const seen = new Set<string>();
+    const combined: RecommendationLetterRecord[] = [];
+    for (const item of [...resumeAttachments, ...coverLetterAttachments]) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        combined.push(item);
+      }
+    }
+    return combined;
+  }, [resumeAttachments, coverLetterAttachments]);
+
+  const hasCoverLetter = Boolean(activeLetter && activeLetter.bodyMarkdown.trim().length > 0);
 
   const masterHasUpdates = Boolean(
     view === 'role' &&
@@ -1123,21 +1137,48 @@ export function App() {
     URL.revokeObjectURL(url);
   };
 
-  const handleDownloadPdf = async () => {
+  const handleDownloadPdf = async (variant: PdfExportVariant) => {
     if (!activeResume) return;
+    if (variant === 'cover-letter-only' && !hasCoverLetter) return;
+
     setExportingPdf(true);
     try {
-      const basePdfBytes = await preview.compilePdf();
-      const finalPdfBytes = await mergePdfWithAttachments(basePdfBytes, activeAttachments);
+      let finalPdfBytes: Uint8Array;
+      const jobSuffix = activeJob ? `-${activeJob.companyName}-${activeJob.title}` : '';
+      let baseFilename: string;
+
+      if (variant === 'cover-letter-only') {
+        finalPdfBytes = await preview.compilePdf('cover-letter');
+        baseFilename = `${
+          activeJob
+            ? `${activeJob.companyName}-${activeJob.title}`
+            : activeLetter?.title || 'cover-letter'
+        }-cover-letter`;
+      } else if (variant === 'resume-only') {
+        finalPdfBytes = await preview.compilePdf('resume');
+        baseFilename = `${activeResume.data.name || 'resume'}${jobSuffix}-resume`;
+      } else if (variant === 'resume-with-attachments') {
+        const resumePdf = await preview.compilePdf('resume');
+        finalPdfBytes = await mergePdfsWithAttachments([resumePdf], resumeAttachments);
+        baseFilename = `${activeResume.data.name || 'resume'}${jobSuffix}-resume`;
+      } else {
+        // Full PDF: Cover letter (when present) + Resume + attached recommendation letters
+        const docs: Uint8Array[] = [];
+        if (hasCoverLetter) {
+          docs.push(await preview.compilePdf('cover-letter'));
+        }
+        docs.push(await preview.compilePdf('resume'));
+        finalPdfBytes = await mergePdfsWithAttachments(docs, fullAttachments);
+        baseFilename = `${activeResume.data.name || 'application'}${jobSuffix}-${
+          hasCoverLetter ? 'application' : 'resume'
+        }`;
+      }
+
       const blob = new Blob([new Uint8Array(finalPdfBytes)], { type: 'application/pdf' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      const base =
-        mode === 'cover-letter'
-          ? `${activeJob ? `${activeJob.companyName}-${activeJob.title}` : activeLetter?.title || 'cover-letter'}-cover-letter`
-          : `${activeResume.data.name || 'resume'}${activeJob ? `-${activeJob.companyName}-${activeJob.title}` : ''}-resume`;
-      a.download = `${base.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.pdf`;
+      a.download = `${baseFilename.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.pdf`;
       a.click();
       URL.revokeObjectURL(url);
     } catch (err) {
@@ -1395,7 +1436,7 @@ export function App() {
       ) : (
         <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
           {/* Context Header Bar */}
-          <header className="h-14 shrink-0 border-b border-stone-200/90 bg-white px-4 flex items-center justify-between gap-3">
+          <header className="h-14 shrink-0 border-b border-stone-200/90 bg-white px-4 flex items-center justify-between gap-3 relative z-20">
             {/* Left: Master / Role Context Breadcrumb */}
             <div className="flex items-center gap-2.5 min-w-0">
               {view === 'role' && activeJob ? (
@@ -1551,28 +1592,14 @@ export function App() {
                 <FileJson className="w-3.5 h-3.5" />
               </button>
 
-              <button
-                type="button"
-                onClick={handleDownloadPdf}
-                disabled={!preview.ready || exportingPdf || !activeResume}
-                title={
-                  activeAttachments.length > 0
-                    ? `Export merged PDF with ${activeAttachments.length} attached recommendation ${activeAttachments.length === 1 ? 'letter' : 'letters'}`
-                    : 'Export PDF'
-                }
-                className="h-8 px-3.5 inline-flex items-center gap-1.5 rounded-md bg-sky-700 hover:bg-sky-800 active:bg-sky-900 text-white text-xs font-semibold shadow-xs transition-colors disabled:opacity-50"
-              >
-                {exportingPdf ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Download className="w-3.5 h-3.5" />
-                )}
-                <span>
-                  {activeAttachments.length > 0
-                    ? `Export PDF (+${activeAttachments.length})`
-                    : 'Export PDF'}
-                </span>
-              </button>
+              <ExportPdfButton
+                disabled={!preview.ready || !activeResume}
+                exporting={exportingPdf}
+                hasCoverLetter={hasCoverLetter}
+                resumeAttachmentCount={resumeAttachments.length}
+                fullAttachmentCount={fullAttachments.length}
+                onExport={(variant) => void handleDownloadPdf(variant)}
+              />
             </div>
           </header>
 
