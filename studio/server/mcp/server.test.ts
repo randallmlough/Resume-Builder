@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { describe, expect, it } from 'vitest';
 import { createApp } from '../app.js';
 import { createDatabase } from '../db/index.js';
@@ -265,6 +267,27 @@ describe('Resume Studio MCP Server (Streamable HTTP /mcp)', () => {
         id: 'abc',
         source: 'mcp',
       });
+
+      // 13. Stateless GET/DELETE /mcp must return 405 with Allow: POST (never a broken 200 SSE stream)
+      const getRes = await app.request('/mcp', {
+        method: 'GET',
+        headers: { Accept: 'text/event-stream' },
+      });
+      expect(getRes.status).toBe(405);
+      expect(getRes.headers.get('allow')).toBe('POST');
+
+      // 14. Official MCP SDK StreamableHTTPClientTransport connects and calls tools reliably
+      const client = new Client({ name: 'sdk-e2e-test', version: '1.0.0' });
+      const transport = new StreamableHTTPClientTransport(new URL('http://localhost:8787/mcp'), {
+        fetch: async (input, init) =>
+          app.request(input instanceof Request ? input : new Request(input, init)),
+      });
+      await client.connect(transport);
+      const sdkTools = await client.listTools();
+      expect(sdkTools.tools).toHaveLength(17);
+      const overview = await client.callTool({ name: 'get_pipeline_overview', arguments: {} });
+      expect(overview.isError).not.toBe(true);
+      await client.close();
     } finally {
       unsub();
       sqlite.close();

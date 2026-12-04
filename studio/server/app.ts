@@ -189,7 +189,21 @@ export function createApp(db: StudioDb, options: CreateAppOptions = {}) {
   const app = new Hono();
 
   app.use('/api/*', cors());
-  app.use('/mcp', cors());
+  app.use(
+    '/mcp',
+    cors({
+      origin: '*',
+      allowMethods: ['POST', 'GET', 'DELETE', 'OPTIONS'],
+      allowHeaders: [
+        'Content-Type',
+        'Accept',
+        'Mcp-Session-Id',
+        'Mcp-Protocol-Version',
+        'Last-Event-ID',
+      ],
+      exposeHeaders: ['Mcp-Session-Id', 'Mcp-Protocol-Version'],
+    })
+  );
 
   app.get('/api/health', (c) => {
     return c.json({
@@ -247,7 +261,9 @@ export function createApp(db: StudioDb, options: CreateAppOptions = {}) {
   });
 
   // ── MCP Streamable HTTP Endpoint (/mcp) ───────────────────────────────────
-  app.all('/mcp', async (c) => {
+  // Stateless Streamable HTTP: handle JSON-RPC POST per request; return 405 on
+  // GET/DELETE per MCP spec so clients do not open a dangling standalone SSE stream.
+  app.post('/mcp', async (c) => {
     const mcpServer = createStudioMcpServer(db, {
       onChange: (resource, id) => {
         eventBus.emit(resource, id, 'mcp');
@@ -260,9 +276,27 @@ export function createApp(db: StudioDb, options: CreateAppOptions = {}) {
     await mcpServer.connect(transport);
     try {
       return await transport.handleRequest(c.req.raw);
+    } catch (err) {
+      console.error('[studio-mcp] request error:', err);
+      throw err;
     } finally {
       await mcpServer.close().catch(() => {});
     }
+  });
+
+  app.on(['GET', 'DELETE'], '/mcp', (c) => {
+    return c.json(
+      {
+        jsonrpc: '2.0',
+        error: {
+          code: -32000,
+          message: 'Method not allowed: stateless MCP server only supports POST.',
+        },
+        id: null,
+      },
+      405,
+      { Allow: 'POST' }
+    );
   });
 
   async function listAttachedLetters(
