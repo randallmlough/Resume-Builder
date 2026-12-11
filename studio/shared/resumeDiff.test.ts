@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_CONFIG, ResumeDataSchema } from './schema.js';
 import { applyTemplatePackToConfig } from './templates.js';
+import { updateTemplateFormatting } from './templateStyles.js';
 import { computeResumeDiffs, pullUpdatesFromMaster } from './resumeDiff.js';
 
 describe('resumeDiff & Master sync', () => {
@@ -87,5 +88,22 @@ describe('resumeDiff & Master sync', () => {
       true
     );
     expect(synced.headline).toBe('Staff Platform Engineer');
+
+    // Same template with customized formatting reports a Formatting diff
+    const customFormattedRoleConfig = updateTemplateFormatting(
+      DEFAULT_CONFIG,
+      'single-column',
+      (cur) => ({
+        ...cur,
+        resume: { ...cur.resume, list: { ...cur.resume.list, itemSpacing: 6 } },
+      })
+    );
+    const fmtDiffs = computeResumeDiffs(
+      masterWithHeadline,
+      DEFAULT_CONFIG,
+      masterWithHeadline,
+      customFormattedRoleConfig
+    );
+    expect(fmtDiffs.some((d) => d.area === 'Formatting')).toBe(true);
   });
 });

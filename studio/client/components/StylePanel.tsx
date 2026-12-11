@@ -7,10 +7,12 @@ import {
   TEMPLATE_PACKS,
   type TemplatePackId,
 } from '@shared/templates';
+import { TemplateFormattingPanel } from './TemplateFormattingPanel';
 
 interface StylePanelProps {
   config: ResumeConfig;
   onChange: (next: ResumeConfig) => void;
+  activeDocMode?: 'resume' | 'cover-letter';
   isMaster?: boolean;
   templateLocked?: boolean;
   templateLockedReason?: string;
@@ -125,6 +127,7 @@ function ToggleRow({
 export function StylePanel({
   config,
   onChange,
+  activeDocMode,
   isMaster = false,
   templateLocked = false,
   templateLockedReason,
@@ -305,6 +308,9 @@ export function StylePanel({
           ))}
         </div>
       </div>
+
+      {/* Per-Template Typography & Spacing */}
+      <TemplateFormattingPanel config={config} onChange={onChange} activeDocMode={activeDocMode} />
 
       {/* Section Visibility */}
       <div className="rounded-xl border border-stone-200 bg-white p-4">

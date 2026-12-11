@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { ResumeConfig, ResumeData } from '../../shared/schema.js';
 import { applyTemplatePackToConfig } from '../../shared/templates.js';
+import { TemplateFormattingOverrideSchema } from '../../shared/templateStyles.js';
 
 const HexColorSchema = z
   .string()
@@ -80,6 +81,7 @@ export const ResumePatchOpSchema = z.discriminatedUnion('op', [
   z.object({
     op: z.literal('update_config'),
     template_name: z.enum(['single-column', 'ats-modern']).optional(),
+    template_styles: z.record(z.string(), TemplateFormattingOverrideSchema).optional(),
     accent_color: HexColorSchema.optional(),
     muted_color: HexColorSchema.optional(),
     hide_summary: z.boolean().optional(),
@@ -436,6 +438,17 @@ export function applyResumePatches(
       case 'update_config': {
         if (op.template_name !== undefined) {
           Object.assign(nextConfig, applyTemplatePackToConfig(nextConfig, op.template_name));
+        }
+        if (op.template_styles !== undefined) {
+          const mergedStyles = { ...(nextConfig.template_styles ?? {}) };
+          for (const [tplId, ov] of Object.entries(op.template_styles)) {
+            const prevOv = mergedStyles[tplId] ?? {};
+            mergedStyles[tplId] = {
+              resume: { ...(prevOv.resume ?? {}), ...(ov.resume ?? {}) },
+              coverLetter: { ...(prevOv.coverLetter ?? {}), ...(ov.coverLetter ?? {}) },
+            };
+          }
+          nextConfig.template_styles = mergedStyles;
         }
         if (op.accent_color !== undefined) {
           nextConfig.accent_color = op.accent_color.replace(/^#/, '');

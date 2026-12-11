@@ -1,4 +1,5 @@
 // Single-column Resume Template (Typst + Merriweather / Merriweather Sans)
+// Reads per-template formatting overrides from /config.json under template_styles.single-column.resume.
 
 #let data = json("/resume.json")
 #let cfg = json("/config.json")
@@ -16,6 +17,7 @@
 #let heading-font = ("Merriweather", "Liberation Serif", "DejaVu Serif")
 
 #let page-marker-hide = cfg.at("page_marker", default: (:)).at("hide", default: false)
+#let contact-hide = cfg.at("contact", default: (:)).at("hide", default: false)
 #let summary-hide = cfg.at("summary", default: (:)).at("hide", default: false)
 #let skills-hide = cfg.at("skills", default: (:)).at("hide", default: false)
 #let projects-hide = cfg.at("projects", default: (:)).at("hide", default: false)
@@ -27,6 +29,64 @@
 #let exp-hide-location = exp-cfg.at("hide_location", default: false)
 #let exp-hide-date = exp-cfg.at("hide_date", default: true)
 #let exp-hide-tech = exp-cfg.at("hide_technologies", default: true)
+
+// Per-template formatting tokens
+#let fmt = cfg.at("template_styles", default: (:)).at("single-column", default: (:)).at("resume", default: (:))
+#let fmt-page = fmt.at("page", default: (:))
+#let fmt-hdr = fmt.at("header", default: (:))
+#let fmt-sec = fmt.at("sectionTitle", default: (:))
+#let fmt-ent = fmt.at("entry", default: (:))
+#let fmt-list = fmt.at("list", default: (:))
+#let fmt-sk = fmt.at("skills", default: (:))
+
+#let p-margin-x = float(fmt-page.at("marginX", default: 0.52)) * 1in
+#let p-margin-top = float(fmt-page.at("marginTop", default: 0.54)) * 1in
+#let p-margin-bottom = float(fmt-page.at("marginBottom", default: 0.56)) * 1in
+#let p-body-size = float(fmt-page.at("bodyFontSize", default: 9.8)) * 1pt
+#let p-leading = float(fmt-page.at("lineLeading", default: 0.54)) * 1em
+#let p-par-spacing = float(fmt-page.at("paragraphSpacing", default: 0.6)) * 1em
+
+#let h-name-size = float(fmt-hdr.at("nameSize", default: 24.5)) * 1pt
+#let h-name-weight = str(fmt-hdr.at("nameWeight", default: "bold"))
+#let h-name-tracking = float(fmt-hdr.at("nameTracking", default: 0)) * 1em
+#let h-head-size = float(fmt-hdr.at("headlineSize", default: 10.5)) * 1pt
+#let h-head-weight = str(fmt-hdr.at("headlineWeight", default: "medium"))
+#let h-head-tracking = float(fmt-hdr.at("headlineTracking", default: 0)) * 1em
+#let h-contact-size = float(fmt-hdr.at("contactSize", default: 9.6)) * 1pt
+#let h-item-spacing = float(fmt-hdr.at("itemSpacing", default: 4)) * 1pt
+#let h-space-after = float(fmt-hdr.at("spaceAfter", default: 6)) * 1pt
+
+#let s-font-size = float(fmt-sec.at("fontSize", default: 11.8)) * 1pt
+#let s-weight = str(fmt-sec.at("weight", default: "regular"))
+#let s-tracking = float(fmt-sec.at("tracking", default: 0)) * 1em
+#let s-space-before = float(fmt-sec.at("spaceBefore", default: 13)) * 1pt
+#let s-space-after = float(fmt-sec.at("spaceAfter", default: 6.5)) * 1pt
+#let s-rule-spacing = float(fmt-sec.at("ruleSpacing", default: 2.5)) * 1pt
+#let s-rule-thickness = float(fmt-sec.at("ruleThickness", default: 0.55)) * 1pt
+
+#let e-company-size = float(fmt-ent.at("companySize", default: 12)) * 1pt
+#let e-company-weight = str(fmt-ent.at("companyWeight", default: "bold"))
+#let e-role-size = float(fmt-ent.at("roleSize", default: 9.7)) * 1pt
+#let e-role-weight = str(fmt-ent.at("roleWeight", default: "bold"))
+#let e-meta-size = float(fmt-ent.at("metaSize", default: 8.6)) * 1pt
+#let e-company-spacing = float(fmt-ent.at("companySpacing", default: 10)) * 1pt
+#let e-role-spacing = float(fmt-ent.at("roleSpacing", default: 8)) * 1pt
+#let e-overview-spacing = float(fmt-ent.at("overviewSpacing", default: 4.5)) * 1pt
+
+#let l-font-size = float(fmt-list.at("fontSize", default: 9.6)) * 1pt
+#let l-weight = str(fmt-list.at("weight", default: "regular"))
+#let l-leading = float(fmt-list.at("leading", default: 0.54)) * 1em
+#let l-tracking = float(fmt-list.at("tracking", default: 0)) * 1em
+#let l-space-before = float(fmt-list.at("spaceBefore", default: 3)) * 1pt
+#let l-space-after = float(fmt-list.at("spaceAfter", default: 0)) * 1pt
+#let l-item-spacing = float(fmt-list.at("itemSpacing", default: 2.6)) * 1pt
+#let l-indent = float(fmt-list.at("indent", default: 1.55)) * 1em
+#let l-marker-gap = float(fmt-list.at("markerGap", default: 0.95)) * 1em
+#let l-marker-size = float(fmt-list.at("markerSize", default: 7)) * 1pt
+
+#let sk-font-size = float(fmt-sk.at("fontSize", default: 9.7)) * 1pt
+#let sk-label-weight = str(fmt-sk.at("labelWeight", default: "bold"))
+#let sk-row-spacing = float(fmt-sk.at("rowSpacing", default: 5.5)) * 1pt
 
 #let ensure-url(u) = {
   let s = str(u).trim()
@@ -45,7 +105,7 @@
 
 #set page(
   paper: "us-letter",
-  margin: (left: 0.52in, right: 0.52in, top: 0.54in, bottom: 0.56in),
+  margin: (left: p-margin-x, right: p-margin-x, top: p-margin-top, bottom: p-margin-bottom),
   footer-descent: 0.16in,
   footer: context {
     if not page-marker-hide and counter(page).get().first() > 1 {
@@ -58,7 +118,7 @@
 
 #set text(
   font: body-font,
-  size: 9.8pt,
+  size: p-body-size,
   fill: rgb("#111111"),
   lang: "en",
   hyphenate: false,
@@ -66,19 +126,27 @@
 
 #set par(
   justify: false,
-  leading: 0.54em,
-  spacing: 0.6em,
+  leading: p-leading,
+  spacing: p-par-spacing,
 )
 
-// Section heading with Merriweather small-caps + full-width rule directly underneath
+// Section heading with Merriweather small-caps + configurable rule underneath
 #let resume-section(title) = {
-  v(13pt, weak: true)
-  block(sticky: true, below: 6.5pt)[
+  v(s-space-before, weak: true)
+  block(sticky: true, above: 0pt, below: s-space-after)[
     #stack(
       dir: ttb,
-      spacing: 2.5pt,
-      text(font: heading-font, size: 11.8pt, weight: "regular", fill: black)[#smallcaps(title)],
-      line(length: 100%, stroke: 0.55pt + black),
+      spacing: s-rule-spacing,
+      text(
+        font: heading-font,
+        size: s-font-size,
+        weight: s-weight,
+        tracking: s-tracking,
+        fill: black,
+      )[#smallcaps(title)],
+      ..if s-rule-thickness > 0pt {
+        (line(length: 100%, stroke: s-rule-thickness + black),)
+      } else { () },
     )
   ]
 }
@@ -86,51 +154,75 @@
 // Custom bullet list for resume items
 #let bullet-list(items) = {
   if items.len() > 0 {
-    v(3pt)
-    pad(left: 1.55em)[
-      #for item in items [
-        #grid(
-          columns: (0.95em, 1fr),
-          column-gutter: 0pt,
-          align: (left + top, left + top),
-          [#move(dy: 0.5pt, text(size: 7pt)[•])],
-          [#text(size: 9.6pt)[#render-multiline(item)]],
-        )
-        #v(2.6pt, weak: true)
-      ]
+    if l-space-before > 0pt { v(l-space-before, weak: true) }
+    pad(left: l-indent)[
+      #stack(
+        dir: ttb,
+        spacing: l-item-spacing,
+        ..items.map(item => block(breakable: false, above: 0pt, below: 0pt)[
+          #set par(leading: l-leading)
+          #grid(
+            columns: (l-marker-gap, 1fr),
+            column-gutter: 0pt,
+            align: (left + top, left + top),
+            [#move(dy: 0.5pt, text(size: l-marker-size)[•])],
+            [#text(size: l-font-size, weight: l-weight, tracking: l-tracking)[#render-multiline(item)]],
+          )
+        ]),
+      )
     ]
+    if l-space-after > 0pt { v(l-space-after, weak: true) }
   }
 }
 
 // ==========================================
 // HEADER
 // ==========================================
+#let headline = str(data.at("headline", default: "")).trim()
 #let contact = data.at("contact", default: (:))
 #let contact-items = ()
+#let loc = str(contact.at("location", default: "")).trim()
+#if loc != "" {
+  contact-items.push(box[#loc])
+}
 #if contact.at("phone", default: "") != "" {
   let phone = contact.phone
-  contact-items.push(link("tel:" + phone)[#phone])
+  contact-items.push(box(link("tel:" + phone)[#phone]))
 }
 #if contact.at("email", default: "") != "" {
   let email = contact.email
-  contact-items.push(link("mailto:" + email)[#email])
+  contact-items.push(box(link("mailto:" + email)[#email]))
 }
 #if contact.at("linkedin", default: "") != "" {
-  contact-items.push(link(ensure-url(contact.linkedin))[LinkedIn])
+  contact-items.push(box(link(ensure-url(contact.linkedin))[LinkedIn]))
 }
 #if contact.at("github", default: "") != "" {
-  contact-items.push(link(ensure-url(contact.github))[GitHub])
+  contact-items.push(box(link(ensure-url(contact.github))[GitHub]))
+}
+#if contact.at("website", default: "") != "" {
+  contact-items.push(box(link(ensure-url(contact.website))[Website]))
 }
 
 #align(center)[
   #stack(
     dir: ttb,
-    spacing: 4pt,
-    text(font: heading-font, size: 24.5pt, weight: "bold", fill: accent)[#smallcaps(data.at("name", default: ""))],
-    text(size: 9.6pt)[#contact-items.join([#h(0.35em)|#h(0.35em)])],
+    spacing: h-item-spacing,
+    text(
+      font: heading-font,
+      size: h-name-size,
+      weight: h-name-weight,
+      tracking: h-name-tracking,
+      fill: accent,
+    )[#smallcaps(data.at("name", default: ""))],
+    ..if headline != "" {
+      (text(size: h-head-size, weight: h-head-weight, tracking: h-head-tracking, fill: muted)[#headline],)
+    } else { () },
+    ..if not contact-hide and contact-items.len() > 0 {
+      (text(size: h-contact-size)[#contact-items.join([#h(0.35em)|#h(0.35em)])],)
+    } else { () },
   )
 ]
-#v(6pt)
+#if h-space-after > 0pt { v(h-space-after) }
 
 // ==========================================
 // OVERVIEW
@@ -138,7 +230,7 @@
 #let summary = data.at("summary", default: "")
 #if not summary-hide and summary != "" [
   #resume-section("Overview")
-  #text(size: 9.7pt)[#render-multiline(summary)]
+  #text(size: p-body-size)[#render-multiline(summary)]
   #v(3pt)
 ]
 
@@ -157,80 +249,80 @@
       let positions = job.at("positions", default: ())
       let techs = job.at("technologies", default: ())
 
-      if j-idx > 0 { v(10pt) }
+      if j-idx > 0 { v(e-company-spacing, weak: true) }
 
-      // Helper to render one position
       let render-position(pos) = {
         let p-start = pos.at("startDate", default: "")
         let p-end = pos.at("endDate", default: "")
         let p-dates = if p-start != "" and p-end != "" { p-start + " – " + p-end } else { p-start + p-end }
         let resps = pos.at("responsibilities", default: ())
 
-        block(sticky: true, below: 2pt)[
+        block(sticky: true, above: 0pt, below: 0pt)[
           #grid(
             columns: (1fr, auto),
             align: (left + bottom, right + bottom),
-            [#text(size: 9.7pt, weight: "bold", style: "italic")[#pos.at("title", default: "")]],
-            [#text(size: 9.7pt, style: "italic")[#p-dates]],
+            [#text(size: e-role-size, weight: e-role-weight, style: "italic")[#pos.at("title", default: "")]],
+            [#text(size: e-role-size, style: "italic")[#p-dates]],
           )
         ]
         bullet-list(resps)
       }
 
-      let company-header = [
-        #grid(
-          columns: (1fr, auto),
-          align: (left + bottom, right + bottom),
-          [
-            #text(size: 12pt, weight: "bold", fill: accent)[#job.at("company", default: "")]
-            #if not exp-hide-location and loc != "" [
-              #text(size: 8.6pt, fill: muted)[#h(0.45em)|#h(0.45em)#loc]
-            ]
-          ],
-          [
-            #if not exp-hide-date and start-d != "" [
-              #text(size: 8.6pt, fill: muted)[#start-d – #end-d]
-            ]
-          ],
+      let company-row = grid(
+        columns: (1fr, auto),
+        align: (left + bottom, right + bottom),
+        [
+          #text(size: e-company-size, weight: e-company-weight, fill: accent)[#job.at("company", default: "")]
+          #if not exp-hide-location and loc != "" [
+            #text(size: e-meta-size, fill: muted)[#h(0.45em)|#h(0.45em)#loc]
+          ]
+        ],
+        [
+          #if not exp-hide-date and start-d != "" [
+            #text(size: e-meta-size, fill: muted)[#start-d – #end-d]
+          ]
+        ],
+      )
+
+      let company-block = block(sticky: true, above: 0pt, below: e-overview-spacing)[
+        #stack(
+          dir: ttb,
+          spacing: 2pt,
+          company-row,
+          ..if not exp-hide-overview and overview != "" {
+            (text(size: e-meta-size, fill: muted)[#render-multiline(overview)],)
+          } else { () },
         )
-        #if not exp-hide-overview and overview != "" [
-          #v(1pt)
-          #text(size: 8.6pt, fill: muted)[#render-multiline(overview)]
-        ]
       ]
 
-      // Mirrors \Needspace{10\baselineskip}: keep company header + first role together
-      // so a company never orphans near the bottom of a page.
       if positions.len() > 0 {
         let first-pos = positions.at(0)
         let first-resps = first-pos.at("responsibilities", default: ())
-        let keep-all-first = first-resps.len() <= 5
-        if keep-all-first {
-          block(breakable: false)[
-            #company-header
-            #v(4.5pt)
+        if first-resps.len() <= 5 {
+          block(breakable: false, above: 0pt, below: 0pt)[
+            #company-block
             #render-position(first-pos)
           ]
         } else {
-          block(sticky: true, below: 4.5pt)[#company-header]
+          company-block
           render-position(first-pos)
         }
         for pos in positions.slice(1) {
-          v(8pt)
+          v(e-role-spacing, weak: true)
           let resps = pos.at("responsibilities", default: ())
           if resps.len() <= 4 {
-            block(breakable: false)[#render-position(pos)]
+            block(breakable: false, above: 0pt, below: 0pt)[#render-position(pos)]
           } else {
             render-position(pos)
           }
         }
       } else {
-        block(breakable: false)[#company-header]
+        block(breakable: false, above: 0pt, below: 0pt)[#company-block]
       }
 
       if not exp-hide-tech and techs.len() > 0 {
         v(3pt)
-        text(size: 8.6pt, style: "italic", fill: muted)[Technologies: #techs.join(", ")]
+        text(size: e-meta-size, style: "italic", fill: muted)[Technologies: #techs.join(", ")]
       }
     }
   ]
@@ -245,7 +337,7 @@
   #resume-section("Projects")
   #pad(left: 0.08in)[
     #for (p-idx, proj) in visible-projects.enumerate() {
-      if p-idx > 0 { v(10pt) }
+      if p-idx > 0 { v(e-company-spacing, weak: true) }
       let techs = proj.at("technologies", default: ())
       let web-url = proj.at("url", default: "")
       let gh-url = proj.at("github", default: "")
@@ -253,18 +345,18 @@
       if web-url != "" { links.push(link(web-url)[#underline(offset: 1.5pt)[Website]]) }
       if gh-url != "" { links.push(link(gh-url)[#underline(offset: 1.5pt)[GitHub]]) }
 
-      block(sticky: true, below: 2pt)[
+      block(sticky: true, above: 0pt, below: 0pt)[
         #grid(
           columns: (1fr, auto),
           column-gutter: 8pt,
           align: (left + bottom, right + bottom),
           [
-            #text(size: 9.7pt, weight: "bold")[#proj.at("name", default: "")]
+            #text(size: e-role-size, weight: e-role-weight)[#proj.at("name", default: "")]
             #if techs.len() > 0 [
-              #h(0.35em)|#h(0.35em)#text(size: 9.7pt, style: "italic")[#techs.join(", ")]
+              #h(0.35em)|#h(0.35em)#text(size: e-role-size, style: "italic")[#techs.join(", ")]
             ]
           ],
-          [#text(size: 9.7pt)[#links.join([#h(0.35em)|#h(0.35em)])]],
+          [#text(size: e-role-size)[#links.join([#h(0.35em)|#h(0.35em)])]],
         )
       ]
       bullet-list(proj.at("items", default: ()))
@@ -296,11 +388,11 @@
     #grid(
       columns: (auto, 1fr),
       column-gutter: 1em,
-      row-gutter: 5.5pt,
+      row-gutter: sk-row-spacing,
       align: (left + top, right + top),
       ..categories.map(c => (
-        text(size: 9.7pt, weight: "bold")[#c.name:],
-        text(size: 9.7pt)[#c.values.join(", ")],
+        text(size: sk-font-size, weight: sk-label-weight)[#c.name:],
+        text(size: sk-font-size)[#c.values.join(", ")],
       )).flatten()
     )
   ]
@@ -334,7 +426,7 @@
           [#text(size: 10pt)[#dates]],
         )
         #v(1.5pt)
-        #text(size: 9.7pt, style: "italic")[#deg-text]
+        #text(size: e-role-size, style: "italic")[#deg-text]
       ]
     }
   ]

@@ -570,6 +570,8 @@ export function createApp(db: StudioDb, options: CreateAppOptions = {}) {
       let skippedSubmittedCount = 0;
       const processedResumeIds = new Set<string>();
 
+      const masterStyleForTarget = masterConfig.template_styles?.[targetTemplateId];
+
       for (const job of allJobs) {
         if (isJobSubmitted(job)) {
           skippedSubmittedCount++;
@@ -583,6 +585,12 @@ export function createApp(db: StudioDb, options: CreateAppOptions = {}) {
 
         const roleConfig = ResumeConfigSchema.parse(JSON.parse(roleResume.configJson));
         const nextRoleConfig = applyTemplatePackToConfig(roleConfig, targetTemplateId);
+        if (masterStyleForTarget) {
+          nextRoleConfig.template_styles = {
+            ...(nextRoleConfig.template_styles ?? {}),
+            [targetTemplateId]: structuredClone(masterStyleForTarget),
+          };
+        }
         processedResumeIds.add(roleResume.id);
 
         await db

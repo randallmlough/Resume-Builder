@@ -94,9 +94,7 @@ export function markdownToTypst(markdown: string): string {
     if (headingMatch) {
       flushParagraph();
       const level = headingMatch[1].length;
-      const sizes = ['12pt', '11pt', '10.5pt', '10pt'];
-      const size = sizes[level - 1] ?? '10pt';
-      out.push(`#block(sticky: true, below: 6pt)[#text(size: ${size}, weight: "bold")[${convertInline(headingMatch[2])}]]`);
+      out.push(`#heading(level: ${level}, outlined: false)[${convertInline(headingMatch[2])}]`);
       out.push('');
       continue;
     }

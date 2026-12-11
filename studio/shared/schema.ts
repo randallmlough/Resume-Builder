@@ -1,4 +1,10 @@
 import { z } from 'zod';
+import {
+  TemplateFormattingOverrideSchema,
+  type TemplateFormattingOverride,
+} from './templateStyles.js';
+
+export type { TemplateFormattingOverride };
 
 export const ContactSchema = z.object({
   email: z.string().default(''),
@@ -126,6 +132,7 @@ export const ResumeConfigSchema = z.object({
   education: BaseSectionConfigSchema.default({ hide: false }),
   projects: BaseSectionConfigSchema.default({ hide: false }),
   awards: BaseSectionConfigSchema.default({ hide: false }),
+  template_styles: z.record(z.string(), TemplateFormattingOverrideSchema).optional().default({}),
 });
 
 export const CreateResumeInputSchema = z.object({

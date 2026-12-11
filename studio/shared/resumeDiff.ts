@@ -1,5 +1,6 @@
 import type { ResumeConfig, ResumeData } from './schema.js';
 import { getTemplatePack } from './templates.js';
+import { resolveTemplateFormatting } from './templateStyles.js';
 
 export interface ResumeDiffItem {
   area: string;
@@ -44,6 +45,15 @@ export function computeResumeDiffs(
       area: 'Template',
       detail: `${rolePack.name} (Master: ${masterPack.name})`,
     });
+  } else {
+    const roleFmt = resolveTemplateFormatting(roleConfig, rolePack.id);
+    const masterFmt = resolveTemplateFormatting(masterConfig, rolePack.id);
+    if (JSON.stringify(roleFmt) !== JSON.stringify(masterFmt)) {
+      diffs.push({
+        area: 'Formatting',
+        detail: 'Customized typography & spacing',
+      });
+    }
   }
 
   if (

@@ -1,6 +1,5 @@
 // Modern ATS Cover Letter Template (Typst + Inter)
-// Matches ats-modern.typ with left-aligned header, accent headline, dot-separated contact bar,
-// subtle divider rule, and clean Inter body typography.
+// Reads per-template formatting overrides from /config.json under template_styles.ats-modern.coverLetter.
 
 #let data = json("/resume.json")
 #let cfg = json("/config.json")
@@ -19,6 +18,46 @@
 
 #let body-font = ("Inter", "Merriweather Sans", "Liberation Sans", "DejaVu Sans")
 #let contact-hide = cfg.at("contact", default: (:)).at("hide", default: false)
+
+// Per-template Cover Letter formatting tokens
+#let fmt = cfg.at("template_styles", default: (:)).at("ats-modern", default: (:)).at("coverLetter", default: (:))
+#let fmt-page = fmt.at("page", default: (:))
+#let fmt-hdr = fmt.at("header", default: (:))
+#let fmt-body = fmt.at("body", default: (:))
+#let fmt-hdg = fmt.at("heading", default: (:))
+#let fmt-list = fmt.at("list", default: (:))
+
+#let cl-margin-x = float(fmt-page.at("marginX", default: 0.65)) * 1in
+#let cl-margin-top = float(fmt-page.at("marginTop", default: 0.52)) * 1in
+#let cl-margin-bottom = float(fmt-page.at("marginBottom", default: 0.62)) * 1in
+
+#let cl-name-size = float(fmt-hdr.at("nameSize", default: 20.5)) * 1pt
+#let cl-name-weight = str(fmt-hdr.at("nameWeight", default: "bold"))
+#let cl-name-tracking = float(fmt-hdr.at("nameTracking", default: -0.02)) * 1em
+#let cl-head-size = float(fmt-hdr.at("headlineSize", default: 10.5)) * 1pt
+#let cl-contact-size = float(fmt-hdr.at("contactSize", default: 8.7)) * 1pt
+#let cl-item-spacing = float(fmt-hdr.at("itemSpacing", default: 5)) * 1pt
+#let cl-space-after = float(fmt-hdr.at("spaceAfter", default: 16)) * 1pt
+
+#let cl-body-size = float(fmt-body.at("fontSize", default: 10.0)) * 1pt
+#let cl-body-weight = str(fmt-body.at("weight", default: "regular"))
+#let cl-body-leading = float(fmt-body.at("leading", default: 0.72)) * 1em
+#let cl-body-tracking = float(fmt-body.at("tracking", default: 0)) * 1em
+#let cl-par-spacing = float(fmt-body.at("paragraphSpacing", default: 12)) * 1pt
+
+#let cl-hdg-size = float(fmt-hdg.at("fontSize", default: 10.5)) * 1pt
+#let cl-hdg-weight = str(fmt-hdg.at("weight", default: "semibold"))
+#let cl-hdg-tracking = float(fmt-hdg.at("tracking", default: 0)) * 1em
+#let cl-hdg-before = float(fmt-hdg.at("spaceBefore", default: 14)) * 1pt
+#let cl-hdg-after = float(fmt-hdg.at("spaceAfter", default: 7)) * 1pt
+
+#let cl-list-size = float(fmt-list.at("fontSize", default: 10.0)) * 1pt
+#let cl-list-leading = float(fmt-list.at("leading", default: 0.72)) * 1em
+#let cl-list-before = float(fmt-list.at("spaceBefore", default: 2)) * 1pt
+#let cl-list-after = float(fmt-list.at("spaceAfter", default: 12)) * 1pt
+#let cl-list-gap = float(fmt-list.at("itemSpacing", default: 7.5)) * 1pt
+#let cl-list-indent = float(fmt-list.at("indent", default: 0.9)) * 1em
+#let cl-list-marker-gap = float(fmt-list.at("markerGap", default: 0.55)) * 1em
 
 #let ensure-url(u) = {
   let s = str(u).trim()
@@ -39,12 +78,12 @@
 
 #set page(
   paper: "us-letter",
-  margin: (left: 0.65in, right: 0.65in, top: 0.52in, bottom: 0.62in),
+  margin: (left: cl-margin-x, right: cl-margin-x, top: cl-margin-top, bottom: cl-margin-bottom),
 )
 
 #set text(
   font: body-font,
-  size: 10pt,
+  size: cl-body-size,
   fill: ink-body,
   lang: "en",
   hyphenate: false,
@@ -85,29 +124,58 @@
 
 #stack(
   dir: ttb,
-  spacing: 5pt,
-  text(size: 20.5pt, weight: "bold", fill: ink-primary, tracking: -0.02em)[#data.at("name", default: "")],
+  spacing: cl-item-spacing,
+  text(
+    size: cl-name-size,
+    weight: cl-name-weight,
+    fill: ink-primary,
+    tracking: cl-name-tracking,
+  )[#data.at("name", default: "")],
   ..if headline != "" {
-    (text(size: 10.5pt, weight: "medium", fill: accent)[#headline],)
+    (text(size: cl-head-size, weight: "medium", fill: accent)[#headline],)
   } else { () },
   ..if not contact-hide and contact-items.len() > 0 {
-    (text(size: 8.7pt, fill: muted)[#contact-items.join([#h(0.4em)·#h(0.4em)])],)
+    (text(size: cl-contact-size, fill: muted)[#contact-items.join([#h(0.4em)·#h(0.4em)])],)
   } else { () },
 )
 
 #v(8pt)
 #line(length: 100%, stroke: 0.85pt + rule-color)
-#v(16pt)
+#v(cl-space-after)
 
 // ==========================================
 // BODY (Clean Inter sans-serif)
 // ==========================================
-#set text(font: body-font, size: 10pt, fill: ink-body)
-#set par(first-line-indent: 0pt, spacing: 12pt, leading: 0.72em, justify: false)
-#set list(spacing: 7.5pt, indent: 0.9em, body-indent: 0.55em)
-#set enum(spacing: 7.5pt, indent: 0.9em, body-indent: 0.55em)
-#show heading: it => block(below: 7pt, above: 14pt)[
-  #text(size: 10.5pt, weight: "semibold", fill: accent)[#it.body]
+#set text(
+  font: body-font,
+  size: cl-body-size,
+  weight: cl-body-weight,
+  tracking: cl-body-tracking,
+  fill: ink-body,
+)
+#set par(first-line-indent: 0pt, spacing: cl-par-spacing, leading: cl-body-leading, justify: false)
+#set list(spacing: cl-list-gap, indent: cl-list-indent, body-indent: cl-list-marker-gap)
+#set enum(spacing: cl-list-gap, indent: cl-list-indent, body-indent: cl-list-marker-gap)
+
+#show heading: it => block(sticky: true, above: cl-hdg-before, below: cl-hdg-after)[
+  #text(
+    size: cl-hdg-size,
+    weight: cl-hdg-weight,
+    tracking: cl-hdg-tracking,
+    fill: accent,
+  )[#it.body]
+]
+
+#show list: it => block(above: cl-list-before, below: cl-list-after)[
+  #set text(size: cl-list-size)
+  #set par(leading: cl-list-leading)
+  #it
+]
+
+#show enum: it => block(above: cl-list-before, below: cl-list-after)[
+  #set text(size: cl-list-size)
+  #set par(leading: cl-list-leading)
+  #it
 ]
 
 #include "/cover-letter-body.typ"

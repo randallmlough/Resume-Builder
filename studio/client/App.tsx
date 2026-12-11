@@ -59,7 +59,7 @@ import { RecommendationsPanel } from './components/RecommendationsPanel';
 import { PreviewPane } from './components/PreviewPane';
 
 type ResumeTab = 'details' | 'visual' | 'json' | 'style' | 'letters';
-type CoverLetterTab = 'write' | 'letters';
+type CoverLetterTab = 'write' | 'style' | 'letters';
 
 export function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -1799,6 +1799,7 @@ export function App() {
                       <StylePanel
                         config={activeResume.config}
                         onChange={handleResumeConfigChange}
+                        activeDocMode="resume"
                         isMaster={view === 'master' || activeResume.isMaster}
                         templateLocked={activeJobSubmitted}
                         templateLockedReason={templateLockedReason}
@@ -1849,6 +1850,18 @@ export function App() {
                     </button>
                     <button
                       type="button"
+                      onClick={() => setCoverLetterTab('style')}
+                      className={`h-7 px-3 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
+                        coverLetterTab === 'style'
+                          ? 'bg-stone-900 text-white'
+                          : 'text-stone-600 hover:bg-stone-100 hover:text-stone-900'
+                      }`}
+                    >
+                      <Palette className="w-3.5 h-3.5" />
+                      Style
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setCoverLetterTab('letters')}
                       className={`h-7 px-3 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
                         coverLetterTab === 'letters'
@@ -1881,6 +1894,19 @@ export function App() {
                         onCreate={handleCreateLetter}
                         onDelete={handleDeleteLetter}
                         onChange={handleLetterChange}
+                      />
+                    ) : coverLetterTab === 'style' && activeResume ? (
+                      <StylePanel
+                        config={activeResume.config}
+                        onChange={handleResumeConfigChange}
+                        activeDocMode="cover-letter"
+                        isMaster={view === 'master' || activeResume.isMaster}
+                        templateLocked={activeJobSubmitted}
+                        templateLockedReason={templateLockedReason}
+                        unsubmittedJobCount={unsubmittedJobCount}
+                        submittedJobCount={submittedJobCount}
+                        applyingDefaultTemplate={applyingDefaultTemplate}
+                        onApplyDefaultToUnsubmitted={handleApplyDefaultTemplateToUnsubmitted}
                       />
                     ) : activeLetter ? (
                       <RecommendationsPanel
