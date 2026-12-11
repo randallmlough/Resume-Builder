@@ -629,6 +629,93 @@ export function TemplateFormattingPanel({
           </SectionAccordion>
 
           <SectionAccordion
+            title="Projects"
+            subtitle="Project title, description font & spacing, gap between projects"
+            customized={hasCustomFormatting(config, activePack.id, {
+              doc: 'resume',
+              section: 'projects',
+            })}
+            onReset={() =>
+              onChange(
+                resetTemplateFormatting(config, activePack.id, { doc: 'resume', section: 'projects' })
+              )
+            }
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <NumericControl
+                label="Title Font Size"
+                value={resolved.resume.projects.titleSize}
+                min={8}
+                max={15}
+                step={0.1}
+                unit="pt"
+                onChange={(v) => updateResumeSection('projects', { titleSize: v })}
+              />
+              <NumericControl
+                label="Tech & Links Size"
+                value={resolved.resume.projects.metaSize}
+                min={7}
+                max={12}
+                step={0.1}
+                unit="pt"
+                onChange={(v) => updateResumeSection('projects', { metaSize: v })}
+              />
+            </div>
+            <WeightControl
+              label="Title Font Weight"
+              value={resolved.resume.projects.titleWeight}
+              onChange={(v) => updateResumeSection('projects', { titleWeight: v })}
+            />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              <NumericControl
+                label="Description Size"
+                value={resolved.resume.projects.descriptionSize}
+                min={7}
+                max={12}
+                step={0.1}
+                unit="pt"
+                onChange={(v) => updateResumeSection('projects', { descriptionSize: v })}
+              />
+              <NumericControl
+                label="Description Leading"
+                value={resolved.resume.projects.descriptionLeading}
+                min={0.3}
+                max={1.3}
+                step={0.02}
+                unit="em"
+                onChange={(v) => updateResumeSection('projects', { descriptionLeading: v })}
+              />
+              <NumericControl
+                label="Description Space Before"
+                value={resolved.resume.projects.descriptionSpaceBefore}
+                min={0}
+                max={16}
+                step={0.5}
+                unit="pt"
+                onChange={(v) => updateResumeSection('projects', { descriptionSpaceBefore: v })}
+              />
+              <NumericControl
+                label="Description Space After"
+                value={resolved.resume.projects.descriptionSpaceAfter}
+                min={0}
+                max={16}
+                step={0.5}
+                unit="pt"
+                onChange={(v) => updateResumeSection('projects', { descriptionSpaceAfter: v })}
+              />
+              <NumericControl
+                label="Between Projects"
+                value={resolved.resume.projects.projectSpacing}
+                min={4}
+                max={28}
+                step={0.5}
+                unit="pt"
+                onChange={(v) => updateResumeSection('projects', { projectSpacing: v })}
+              />
+            </div>
+          </SectionAccordion>
+
+          <SectionAccordion
             title="Bullet Lists & Items"
             subtitle="Font size, leading, tracking, before/after gaps, item spacing, indent"
             customized={hasCustomFormatting(config, activePack.id, {

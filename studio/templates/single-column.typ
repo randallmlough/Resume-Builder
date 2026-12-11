@@ -38,6 +38,7 @@
 #let fmt-ent = fmt.at("entry", default: (:))
 #let fmt-list = fmt.at("list", default: (:))
 #let fmt-sk = fmt.at("skills", default: (:))
+#let fmt-prj = fmt.at("projects", default: (:))
 
 #let p-margin-x = float(fmt-page.at("marginX", default: 0.52)) * 1in
 #let p-margin-top = float(fmt-page.at("marginTop", default: 0.54)) * 1in
@@ -87,6 +88,15 @@
 #let sk-font-size = float(fmt-sk.at("fontSize", default: 9.7)) * 1pt
 #let sk-label-weight = str(fmt-sk.at("labelWeight", default: "bold"))
 #let sk-row-spacing = float(fmt-sk.at("rowSpacing", default: 5.5)) * 1pt
+
+#let prj-title-size = float(fmt-prj.at("titleSize", default: 9.7)) * 1pt
+#let prj-title-weight = str(fmt-prj.at("titleWeight", default: "bold"))
+#let prj-meta-size = float(fmt-prj.at("metaSize", default: 9.7)) * 1pt
+#let prj-desc-size = float(fmt-prj.at("descriptionSize", default: 8.8)) * 1pt
+#let prj-desc-leading = float(fmt-prj.at("descriptionLeading", default: 0.54)) * 1em
+#let prj-desc-before = float(fmt-prj.at("descriptionSpaceBefore", default: 2.5)) * 1pt
+#let prj-desc-after = float(fmt-prj.at("descriptionSpaceAfter", default: 3)) * 1pt
+#let prj-spacing = float(fmt-prj.at("projectSpacing", default: 10)) * 1pt
 
 #let ensure-url(u) = {
   let s = str(u).trim()
@@ -152,26 +162,27 @@
 }
 
 // Custom bullet list for resume items
-#let bullet-list(items) = {
+#let bullet-list(items, top-gap: auto) = {
   if items.len() > 0 {
-    if l-space-before > 0pt { v(l-space-before, weak: true) }
-    pad(left: l-indent)[
-      #stack(
-        dir: ttb,
-        spacing: l-item-spacing,
-        ..items.map(item => block(breakable: false, above: 0pt, below: 0pt)[
-          #set par(leading: l-leading)
-          #grid(
-            columns: (l-marker-gap, 1fr),
-            column-gutter: 0pt,
-            align: (left + top, left + top),
-            [#move(dy: 0.5pt, text(size: l-marker-size)[•])],
-            [#text(size: l-font-size, weight: l-weight, tracking: l-tracking)[#render-multiline(item)]],
-          )
-        ]),
-      )
+    let before = if top-gap == auto { l-space-before } else { top-gap }
+    block(above: before, below: l-space-after)[
+      #pad(left: l-indent)[
+        #stack(
+          dir: ttb,
+          spacing: l-item-spacing,
+          ..items.map(item => block(breakable: false, above: 0pt, below: 0pt)[
+            #set par(leading: l-leading)
+            #grid(
+              columns: (l-marker-gap, 1fr),
+              column-gutter: 0pt,
+              align: (left + top, left + top),
+              [#move(dy: 0.5pt, text(size: l-marker-size)[•])],
+              [#text(size: l-font-size, weight: l-weight, tracking: l-tracking)[#render-multiline(item)]],
+            )
+          ]),
+        )
+      ]
     ]
-    if l-space-after > 0pt { v(l-space-after, weak: true) }
   }
 }
 
@@ -337,10 +348,12 @@
   #resume-section("Projects")
   #pad(left: 0.08in)[
     #for (p-idx, proj) in visible-projects.enumerate() {
-      if p-idx > 0 { v(e-company-spacing, weak: true) }
+      if p-idx > 0 { v(prj-spacing, weak: true) }
       let techs = proj.at("technologies", default: ())
       let web-url = proj.at("url", default: "")
       let gh-url = proj.at("github", default: "")
+      let desc = str(proj.at("description", default: "")).trim()
+      let items = proj.at("items", default: ())
       let links = ()
       if web-url != "" { links.push(link(web-url)[#underline(offset: 1.5pt)[Website]]) }
       if gh-url != "" { links.push(link(gh-url)[#underline(offset: 1.5pt)[GitHub]]) }
@@ -351,15 +364,25 @@
           column-gutter: 8pt,
           align: (left + bottom, right + bottom),
           [
-            #text(size: e-role-size, weight: e-role-weight)[#proj.at("name", default: "")]
+            #text(size: prj-title-size, weight: prj-title-weight)[#proj.at("name", default: "")]
             #if techs.len() > 0 [
-              #h(0.35em)|#h(0.35em)#text(size: e-role-size, style: "italic")[#techs.join(", ")]
+              #h(0.35em)|#h(0.35em)#text(size: prj-meta-size, style: "italic")[#techs.join(", ")]
             ]
           ],
-          [#text(size: e-role-size)[#links.join([#h(0.35em)|#h(0.35em)])]],
+          [#text(size: prj-meta-size)[#links.join([#h(0.35em)|#h(0.35em)])]],
         )
+        #if desc != "" [
+          #block(above: prj-desc-before, below: 0pt)[
+            #set par(leading: prj-desc-leading)
+            #text(size: prj-desc-size, fill: muted)[#render-multiline(desc)]
+          ]
+        ]
       ]
-      bullet-list(proj.at("items", default: ()))
+      if desc != "" {
+        bullet-list(items, top-gap: prj-desc-after)
+      } else {
+        bullet-list(items)
+      }
     }
   ]
   #v(3pt)

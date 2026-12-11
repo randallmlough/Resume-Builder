@@ -95,4 +95,43 @@ describe('per-template formatting overrides', () => {
     expect(hasCustomFormatting(afterFullReset, 'ats-modern')).toBe(false);
     expect(afterFullReset.template_styles['ats-modern']).toBeUndefined();
   });
+
+  it('stores and resets per-template projects & description spacing independently', () => {
+    const updated = updateTemplateFormatting(DEFAULT_CONFIG, 'ats-modern', (cur) => ({
+      ...cur,
+      resume: {
+        ...cur.resume,
+        projects: {
+          ...cur.resume.projects,
+          descriptionSpaceBefore: 6,
+          descriptionSpaceAfter: 9.5,
+          projectSpacing: 20,
+        },
+      },
+    }));
+
+    expect(
+      hasCustomFormatting(updated, 'ats-modern', { doc: 'resume', section: 'projects' })
+    ).toBe(true);
+    expect(
+      hasCustomFormatting(updated, 'single-column', { doc: 'resume', section: 'projects' })
+    ).toBe(false);
+    expect(resolveTemplateFormatting(updated, 'ats-modern').resume.projects.descriptionSpaceBefore).toBe(
+      6
+    );
+    expect(resolveTemplateFormatting(updated, 'ats-modern').resume.projects.descriptionSpaceAfter).toBe(
+      9.5
+    );
+    expect(
+      resolveTemplateFormatting(updated, 'single-column').resume.projects.descriptionSpaceAfter
+    ).toBe(DEFAULT_TEMPLATE_FORMATTING['single-column'].resume.projects.descriptionSpaceAfter);
+
+    const resetProjects = resetTemplateFormatting(updated, 'ats-modern', {
+      doc: 'resume',
+      section: 'projects',
+    });
+    expect(
+      hasCustomFormatting(resetProjects, 'ats-modern', { doc: 'resume', section: 'projects' })
+    ).toBe(false);
+  });
 });

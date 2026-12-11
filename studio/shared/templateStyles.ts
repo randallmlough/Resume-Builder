@@ -65,11 +65,23 @@ export const ResumeSkillsFormattingSchema = z.object({
   rowSpacing: z.number().min(1).max(14),
 });
 
+export const ResumeProjectsFormattingSchema = z.object({
+  titleSize: z.number().min(8).max(15),
+  titleWeight: FontWeightSchema,
+  metaSize: z.number().min(7).max(12),
+  descriptionSize: z.number().min(7).max(12),
+  descriptionLeading: z.number().min(0.3).max(1.3),
+  descriptionSpaceBefore: z.number().min(0).max(16),
+  descriptionSpaceAfter: z.number().min(0).max(16),
+  projectSpacing: z.number().min(4).max(28),
+});
+
 export const ResumeFormattingSchema = z.object({
   page: ResumePageFormattingSchema,
   header: ResumeHeaderFormattingSchema,
   sectionTitle: ResumeSectionTitleFormattingSchema,
   entry: ResumeEntryFormattingSchema,
+  projects: ResumeProjectsFormattingSchema,
   list: ResumeListFormattingSchema,
   skills: ResumeSkillsFormattingSchema,
 });
@@ -136,6 +148,7 @@ export const TemplateFormattingOverrideSchema = z.object({
       header: ResumeHeaderFormattingSchema.partial().optional(),
       sectionTitle: ResumeSectionTitleFormattingSchema.partial().optional(),
       entry: ResumeEntryFormattingSchema.partial().optional(),
+      projects: ResumeProjectsFormattingSchema.partial().optional(),
       list: ResumeListFormattingSchema.partial().optional(),
       skills: ResumeSkillsFormattingSchema.partial().optional(),
     })
@@ -216,6 +229,16 @@ export const DEFAULT_TEMPLATE_FORMATTING: Record<TemplatePackId, TemplateFormatt
         fontSize: 9.7,
         labelWeight: 'bold',
         rowSpacing: 5.5,
+      },
+      projects: {
+        titleSize: 9.7,
+        titleWeight: 'bold',
+        metaSize: 9.7,
+        descriptionSize: 8.8,
+        descriptionLeading: 0.54,
+        descriptionSpaceBefore: 2.5,
+        descriptionSpaceAfter: 3,
+        projectSpacing: 10,
       },
     },
     coverLetter: {
@@ -315,6 +338,16 @@ export const DEFAULT_TEMPLATE_FORMATTING: Record<TemplatePackId, TemplateFormatt
         labelWeight: 'bold',
         rowSpacing: 4.5,
       },
+      projects: {
+        titleSize: 9.7,
+        titleWeight: 'bold',
+        metaSize: 9.0,
+        descriptionSize: 9.0,
+        descriptionLeading: 0.64,
+        descriptionSpaceBefore: 3,
+        descriptionSpaceAfter: 5,
+        projectSpacing: 15,
+      },
     },
     coverLetter: {
       page: {
@@ -384,6 +417,7 @@ export function resolveTemplateFormatting(
       header: mergeSection(base.resume.header, ov?.resume?.header),
       sectionTitle: mergeSection(base.resume.sectionTitle, ov?.resume?.sectionTitle),
       entry: mergeSection(base.resume.entry, ov?.resume?.entry),
+      projects: mergeSection(base.resume.projects, ov?.resume?.projects),
       list: mergeSection(base.resume.list, ov?.resume?.list),
       skills: mergeSection(base.resume.skills, ov?.resume?.skills),
     },

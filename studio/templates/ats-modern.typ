@@ -40,6 +40,7 @@
 #let fmt-ent = fmt.at("entry", default: (:))
 #let fmt-list = fmt.at("list", default: (:))
 #let fmt-sk = fmt.at("skills", default: (:))
+#let fmt-prj = fmt.at("projects", default: (:))
 
 #let p-margin-x = float(fmt-page.at("marginX", default: 0.6)) * 1in
 #let p-margin-top = float(fmt-page.at("marginTop", default: 0.5)) * 1in
@@ -89,6 +90,15 @@
 #let sk-font-size = float(fmt-sk.at("fontSize", default: 9.4)) * 1pt
 #let sk-label-weight = str(fmt-sk.at("labelWeight", default: "bold"))
 #let sk-row-spacing = float(fmt-sk.at("rowSpacing", default: 4.5)) * 1pt
+
+#let prj-title-size = float(fmt-prj.at("titleSize", default: 9.7)) * 1pt
+#let prj-title-weight = str(fmt-prj.at("titleWeight", default: "bold"))
+#let prj-meta-size = float(fmt-prj.at("metaSize", default: 9.0)) * 1pt
+#let prj-desc-size = float(fmt-prj.at("descriptionSize", default: 9.0)) * 1pt
+#let prj-desc-leading = float(fmt-prj.at("descriptionLeading", default: 0.64)) * 1em
+#let prj-desc-before = float(fmt-prj.at("descriptionSpaceBefore", default: 3)) * 1pt
+#let prj-desc-after = float(fmt-prj.at("descriptionSpaceAfter", default: 5)) * 1pt
+#let prj-spacing = float(fmt-prj.at("projectSpacing", default: 15)) * 1pt
 
 #let ensure-url(u) = {
   let s = str(u).trim()
@@ -161,26 +171,27 @@
 }
 
 // Scannable bullet list with clear indentation, marker rail, and uniform vertical rhythm
-#let bullet-list(items) = {
+#let bullet-list(items, top-gap: auto) = {
   if items.len() > 0 {
-    if l-space-before > 0pt { v(l-space-before, weak: true) }
-    pad(left: l-indent)[
-      #stack(
-        dir: ttb,
-        spacing: l-item-spacing,
-        ..items.map(item => block(breakable: false, above: 0pt, below: 0pt)[
-          #set par(leading: l-leading)
-          #grid(
-            columns: (l-marker-gap, 1fr),
-            column-gutter: 0pt,
-            align: (left + top, left + top),
-            [#move(dy: 0.45pt, text(size: l-marker-size, fill: muted)[•])],
-            [#text(size: l-font-size, weight: l-weight, tracking: l-tracking, fill: ink-body)[#render-multiline(item)]],
-          )
-        ]),
-      )
+    let before = if top-gap == auto { l-space-before } else { top-gap }
+    block(above: before, below: l-space-after)[
+      #pad(left: l-indent)[
+        #stack(
+          dir: ttb,
+          spacing: l-item-spacing,
+          ..items.map(item => block(breakable: false, above: 0pt, below: 0pt)[
+            #set par(leading: l-leading)
+            #grid(
+              columns: (l-marker-gap, 1fr),
+              column-gutter: 0pt,
+              align: (left + top, left + top),
+              [#move(dy: 0.45pt, text(size: l-marker-size, fill: muted)[•])],
+              [#text(size: l-font-size, weight: l-weight, tracking: l-tracking, fill: ink-body)[#render-multiline(item)]],
+            )
+          ]),
+        )
+      ]
     ]
-    if l-space-after > 0pt { v(l-space-after, weak: true) }
   }
 }
 
@@ -344,7 +355,7 @@
 #if not projects-hide and visible-projects.len() > 0 [
   #resume-section("Projects")
   #for (p-idx, proj) in visible-projects.enumerate() {
-    if p-idx > 0 { v(e-company-spacing, weak: true) }
+    if p-idx > 0 { v(prj-spacing, weak: true) }
     let techs = proj.at("technologies", default: ())
     let web-url = str(proj.at("url", default: "")).trim()
     let gh-url = str(proj.at("github", default: "")).trim()
@@ -357,31 +368,34 @@
 
     block(breakable: false, above: 0pt, below: 0pt)[
       #block(sticky: true, above: 0pt, below: 0pt)[
-        #stack(
-          dir: ttb,
-          spacing: 3pt,
-          grid(
-            columns: (1fr, auto),
-            column-gutter: 10pt,
-            align: (left + top, right + top),
-            [
-              #text(size: e-role-size, weight: "bold", fill: ink-primary)[#proj.at("name", default: "")]
-              #if techs.len() > 0 [
-                #text(size: e-meta-size, fill: muted)[ · #techs.join(", ")]
-              ]
-            ],
-            [
-              #if proj-links.len() > 0 [
-                #text(size: e-meta-size, fill: accent)[#proj-links.join([ · ])]
-              ]
-            ],
-          ),
-          ..if desc != "" {
-            (text(size: e-meta-size, fill: muted)[#render-multiline(desc)],)
-          } else { () },
+        #grid(
+          columns: (1fr, auto),
+          column-gutter: 10pt,
+          align: (left + top, right + top),
+          [
+            #text(size: prj-title-size, weight: prj-title-weight, fill: ink-primary)[#proj.at("name", default: "")]
+            #if techs.len() > 0 [
+              #text(size: prj-meta-size, fill: muted)[ · #techs.join(", ")]
+            ]
+          ],
+          [
+            #if proj-links.len() > 0 [
+              #text(size: prj-meta-size, fill: accent)[#proj-links.join([ · ])]
+            ]
+          ],
         )
+        #if desc != "" [
+          #block(above: prj-desc-before, below: 0pt)[
+            #set par(leading: prj-desc-leading)
+            #text(size: prj-desc-size, fill: muted)[#render-multiline(desc)]
+          ]
+        ]
       ]
-      #bullet-list(items)
+      #if desc != "" {
+        bullet-list(items, top-gap: prj-desc-after)
+      } else {
+        bullet-list(items)
+      }
     ]
   }
 ]
