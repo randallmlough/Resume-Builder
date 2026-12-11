@@ -502,7 +502,23 @@ describe('Resume Studio API (Hono + Drizzle + SQLite)', () => {
         body: JSON.stringify({ appliedAt: '2026-12-01T10:00:00.000Z' }),
       });
 
-      // Switch Master default to ats-modern and apply to unsubmitted jobs
+      // Customize Master's ats-modern formatting, then switch Master default to ats-modern and apply to unsubmitted jobs
+      await app.request(`/api/resumes/${master.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          config: {
+            ...master.config,
+            template_styles: {
+              'ats-modern': {
+                resume: { list: { itemSpacing: 7.5 } },
+                coverLetter: { body: { fontSize: 11 } },
+              },
+            },
+          },
+        }),
+      });
+
       const applyRes = await app.request('/api/resumes/apply-default-template', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -518,7 +534,7 @@ describe('Resume Studio API (Hono + Drizzle + SQLite)', () => {
       expect(applyPayload.updatedCount).toBe(1);
       expect(applyPayload.skippedSubmittedCount).toBe(2);
 
-      // Verify unsubmitted job updated while both submitted jobs kept single-column
+      // Verify unsubmitted job updated (including Master's ats-modern formatting) while both submitted jobs kept single-column
       const updatedUnsubmitted = await (
         await app.request(`/api/resumes/${unsubmittedBundle.resume.id}`)
       ).json();
@@ -526,6 +542,12 @@ describe('Resume Studio API (Hono + Drizzle + SQLite)', () => {
       expect(updatedUnsubmitted.config.cover_letter_template_name).toBe(
         'ats-modern-cover-letter'
       );
+      expect(updatedUnsubmitted.config.template_styles['ats-modern']?.resume?.list?.itemSpacing).toBe(
+        7.5
+      );
+      expect(
+        updatedUnsubmitted.config.template_styles['ats-modern']?.coverLetter?.body?.fontSize
+      ).toBe(11);
 
       const unchangedSubmitted = await (
         await app.request(`/api/resumes/${submittedBundle.resume.id}`)
