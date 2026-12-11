@@ -168,7 +168,29 @@ export function VisualEditor({ data, onChange }: VisualEditorProps) {
               placeholder="Your Name"
             />
           </div>
+          <div>
+            <label className="block text-xs font-medium text-stone-600 mb-1">
+              Target Headline <span className="text-stone-400 font-normal">(optional · Modern ATS)</span>
+            </label>
+            <input
+              value={data.headline ?? ''}
+              onChange={(e) => onChange({ ...data, headline: e.target.value })}
+              className={inputCls}
+              placeholder="e.g. Senior Backend Engineer — Distributed Systems & Payments"
+            />
+          </div>
           <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-stone-600 mb-1">Location</label>
+              <input
+                value={data.contact.location ?? ''}
+                onChange={(e) =>
+                  onChange({ ...data, contact: { ...data.contact, location: e.target.value } })
+                }
+                className={inputCls}
+                placeholder="San Francisco, CA (Open to Remote)"
+              />
+            </div>
             <div>
               <label className="block text-xs font-medium text-stone-600 mb-1">Email</label>
               <input

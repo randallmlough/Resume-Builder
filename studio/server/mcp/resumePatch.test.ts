@@ -44,6 +44,7 @@ describe('applyResumePatches', () => {
 
   it('applies multiple surgical edits without mutating the input object', () => {
     const { data, config, applied } = applyResumePatches(baseData, DEFAULT_CONFIG, [
+      { op: 'set_headline', headline: 'Staff Backend Engineer' },
       { op: 'set_summary', summary: 'Tailored Staff Engineer summary' },
       {
         op: 'update_bullet',
@@ -62,10 +63,16 @@ describe('applyResumePatches', () => {
       { op: 'toggle_visibility', section: 'experience', name: 'Contoso Cloud', hide: true },
       { op: 'reorder_section', section: 'projects', namesInOrder: ['Beta', 'Alpha'] },
       { op: 'add_skills', category: 'Programming Languages', names: ['Rust', 'TypeScript'] },
-      { op: 'update_config', accent_color: '#1d3557', hide_education: true },
+      {
+        op: 'update_config',
+        template_name: 'ats-modern',
+        accent_color: '#1d3557',
+        hide_education: true,
+      },
     ]);
 
     expect(baseData.summary).toBe('Original summary');
+    expect(data.headline).toBe('Staff Backend Engineer');
     expect(data.summary).toBe('Tailored Staff Engineer summary');
     expect(data.experience[0].positions[0].responsibilities[0]).toBe(
       'Led high-scale TypeScript platform rewrite'
@@ -74,15 +81,20 @@ describe('applyResumePatches', () => {
     expect(data.projects.map((p) => p.name)).toEqual(['Beta', 'Alpha']);
     expect(data.projects[1].items[0]).toBe('Added WASM preview engine');
     expect(data.skills.map((s) => s.name)).toEqual(['TypeScript', 'Rust']);
+    expect(config.template_name).toBe('ats-modern');
+    expect(config.cover_letter_template_name).toBe('ats-modern-cover-letter');
     expect(config.accent_color).toBe('1d3557');
     expect(config.education.hide).toBe(true);
-    expect(applied.length).toBe(7);
+    expect(applied.length).toBe(8);
 
     // computeResumeDiffs reports layout, reorder, and contact diffs accurately
     const withContact = applyResumePatches(data, config, [
-      { op: 'update_contact', website: 'https://tailored.example.com' },
+      { op: 'update_contact', location: 'San Francisco, CA', website: 'https://tailored.example.com' },
     ]);
+    expect(withContact.data.contact.location).toBe('San Francisco, CA');
     const diffs = computeResumeDiffs(baseData, DEFAULT_CONFIG, withContact.data, withContact.config);
+    expect(diffs.some((d) => d.area === 'Template')).toBe(true);
+    expect(diffs.some((d) => d.area === 'Headline')).toBe(true);
     expect(diffs.some((d) => d.area === 'Contact')).toBe(true);
     expect(diffs.some((d) => d.area === 'Layout')).toBe(true);
     expect(diffs.some((d) => d.area === 'Projects' && d.detail.includes('Reordered'))).toBe(true);

@@ -575,6 +575,35 @@ describe('Resume Studio MCP Server (Streamable HTTP /mcp)', () => {
       expect(stalePut.status).toBe(409);
       const conflictPayload = await stalePut.json();
       expect(conflictPayload.current.id).toBe(jobA.resumeId);
+
+      // 13. MCP patch_resume allows template switching on unsubmitted jobs, blocks on submitted jobs
+      const switchOk = parseToolJson(
+        await mcpCall(app, 'tools/call', {
+          name: 'patch_resume',
+          arguments: {
+            jobId: jobA.jobId,
+            operations: [{ op: 'update_config', template_name: 'ats-modern' }],
+          },
+        })
+      );
+      expect(switchOk.applied).toContain('Updated resume layout/style config');
+
+      parseToolJson(
+        await mcpCall(app, 'tools/call', {
+          name: 'update_job_posting',
+          arguments: { jobId: jobA.jobId, stage: 'applied' },
+        })
+      );
+
+      const switchBlocked = await mcpCall(app, 'tools/call', {
+        name: 'patch_resume',
+        arguments: {
+          jobId: jobA.jobId,
+          operations: [{ op: 'update_config', template_name: 'single-column' }],
+        },
+      });
+      expect(switchBlocked.result?.isError).toBe(true);
+      expect(switchBlocked.result?.content?.[0]?.text).toMatch(/submitted/i);
     } finally {
       sqlite.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });

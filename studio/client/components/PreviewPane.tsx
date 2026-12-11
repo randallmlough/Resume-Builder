@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
-import { AlertTriangle, Loader2, Maximize2, Minus, Paperclip, Plus, Zap } from 'lucide-react';
+import { AlertTriangle, Loader2, Lock, Maximize2, Minus, Paperclip, Plus, Zap } from 'lucide-react';
 import type { RecommendationLetterRecord } from '@shared/schema';
+import { TEMPLATE_PACKS, type TemplatePackId } from '@shared/templates';
 import type { TypstPreviewState } from '../typst/useTypst';
 import { AttachedLetterPreview } from './AttachedLetterPreview';
 
@@ -8,6 +9,10 @@ interface PreviewPaneProps {
   preview: TypstPreviewState;
   mode: 'resume' | 'cover-letter';
   attachments: RecommendationLetterRecord[];
+  templateId?: TemplatePackId;
+  templateLocked?: boolean;
+  templateLockedReason?: string;
+  onSelectTemplate?: (id: TemplatePackId) => void;
 }
 
 interface ExtractedPage {
@@ -57,7 +62,15 @@ function splitTypstPages(rawSvg: string): ExtractedPage[] | null {
   }
 }
 
-export function PreviewPane({ preview, mode, attachments }: PreviewPaneProps) {
+export function PreviewPane({
+  preview,
+  mode,
+  attachments,
+  templateId,
+  templateLocked = false,
+  templateLockedReason,
+  onSelectTemplate,
+}: PreviewPaneProps) {
   const [zoom, setZoom] = useState<number>(100);
   const [fitWidth, setFitWidth] = useState<boolean>(true);
 
@@ -131,8 +144,42 @@ export function PreviewPane({ preview, mode, attachments }: PreviewPaneProps) {
           )}
         </div>
 
-        {/* Zoom Controls */}
-        <div className="flex items-center gap-1 shrink-0">
+        {/* Template Quick-Switch + Zoom Controls */}
+        <div className="flex items-center gap-2 shrink-0">
+          {templateId && onSelectTemplate && (
+            <div
+              className="hidden sm:inline-flex items-center rounded-md bg-stone-200/75 p-0.5 border border-stone-300/70"
+              title={
+                templateLocked
+                  ? templateLockedReason ?? 'Template locked on submitted applications'
+                  : 'Switch paired Resume & Cover Letter template'
+              }
+            >
+              {templateLocked && (
+                <Lock className="w-3 h-3 text-amber-700 ml-1.5 mr-1 shrink-0" />
+              )}
+              {TEMPLATE_PACKS.map((pack) => {
+                const active = pack.id === templateId;
+                return (
+                  <button
+                    key={pack.id}
+                    type="button"
+                    disabled={templateLocked}
+                    onClick={() => onSelectTemplate(pack.id)}
+                    className={`h-6 px-2 rounded text-[11px] font-medium transition-colors ${
+                      active
+                        ? 'bg-white text-stone-900 shadow-2xs'
+                        : 'text-stone-600 hover:text-stone-900'
+                    } ${templateLocked ? 'cursor-not-allowed opacity-75' : ''}`}
+                  >
+                    {pack.id === 'single-column' ? 'Classic' : 'Modern ATS'}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
             onClick={() => adjustZoom(-10)}
@@ -175,6 +222,7 @@ export function PreviewPane({ preview, mode, attachments }: PreviewPaneProps) {
           >
             <Maximize2 className="w-3 h-3" />
           </button>
+          </div>
         </div>
       </div>
 
@@ -197,7 +245,7 @@ export function PreviewPane({ preview, mode, attachments }: PreviewPaneProps) {
           <div className="my-auto flex flex-col items-center gap-3 text-stone-500">
             <Loader2 className="w-6 h-6 animate-spin text-sky-700" />
             <div className="text-sm font-medium">
-              {preview.ready ? 'Rendering document…' : 'Loading Typst WASM & Merriweather fonts…'}
+              {preview.ready ? 'Rendering document…' : 'Loading Typst WASM & fonts…'}
             </div>
           </div>
         ) : (

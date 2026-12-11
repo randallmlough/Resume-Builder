@@ -10,6 +10,7 @@ import {
   type ContactRelationship,
 } from '../../shared/schema.js';
 import { computeResumeDiffs, pullUpdatesFromMaster } from '../../shared/resumeDiff.js';
+import { isJobSubmitted } from '../../shared/templates.js';
 import { withTransaction, type StudioDb } from '../db/index.js';
 import {
   companies,
@@ -927,6 +928,24 @@ export function createStudioMcpServer(db: StudioDb, options: StudioMcpOptions = 
           patched = applyResumePatches(currentData, currentConfig, operations);
         } catch (err) {
           return { error: err instanceof Error ? err.message : String(err) };
+        }
+
+        if (!row.isMaster) {
+          const templateChanged =
+            patched.config.template_name !== currentConfig.template_name ||
+            patched.config.cover_letter_template_name !==
+              currentConfig.cover_letter_template_name;
+          if (templateChanged) {
+            const linkedJobs = await db
+              .select()
+              .from(jobPostings)
+              .where(eq(jobPostings.resumeId, row.id));
+            if (linkedJobs.some((job) => isJobSubmitted(job))) {
+              return {
+                error: 'Template cannot be changed after an application has been submitted.',
+              };
+            }
+          }
         }
 
         let backupSnapshot: { id: string; label: string; createdAt: string } | null = null;
