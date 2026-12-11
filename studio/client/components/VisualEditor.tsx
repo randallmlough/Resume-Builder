@@ -6,10 +6,12 @@ import {
   ChevronRight,
   Eye,
   EyeOff,
+  GripVertical,
   Plus,
   Trash2,
   X,
 } from 'lucide-react';
+import { moveItem, remapIndexedFlags, removeIndexedFlag } from '../lib/reorder';
 import {
   SKILL_CATEGORIES,
   type Education,
@@ -78,18 +80,20 @@ const inputCls =
 const textareaCls =
   'w-full px-2.5 py-2 text-sm rounded-md border border-stone-200 bg-stone-50/60 focus:bg-white focus:border-sky-500 outline-none transition-colors resize-y';
 
-function moveItem<T>(arr: T[], from: number, to: number): T[] {
-  if (to < 0 || to >= arr.length) return arr;
-  const copy = [...arr];
-  const [item] = copy.splice(from, 1);
-  copy.splice(to, 0, item);
-  return copy;
-}
-
 export function VisualEditor({ data, onChange }: VisualEditorProps) {
   const [newSkillText, setNewSkillText] = useState<Record<string, string>>({});
   const [expandedJobs, setExpandedJobs] = useState<Record<number, boolean>>({ 0: true });
   const [expandedProjects, setExpandedProjects] = useState<Record<number, boolean>>({});
+  const [dragProjectIdx, setDragProjectIdx] = useState<number | null>(null);
+  const [dragOverProjectIdx, setDragOverProjectIdx] = useState<number | null>(null);
+  const [dragProjectItem, setDragProjectItem] = useState<{
+    projectIdx: number;
+    itemIdx: number;
+  } | null>(null);
+  const [dragOverProjectItem, setDragOverProjectItem] = useState<{
+    projectIdx: number;
+    itemIdx: number;
+  } | null>(null);
 
   const updateJob = (idx: number, patch: Partial<Job>) => {
     const next = data.experience.map((j, i) => (i === idx ? { ...j, ...patch } : j));
@@ -105,6 +109,18 @@ export function VisualEditor({ data, onChange }: VisualEditorProps) {
   const updateProject = (idx: number, patch: Partial<Project>) => {
     const next = data.projects.map((p, i) => (i === idx ? { ...p, ...patch } : p));
     onChange({ ...data, projects: next });
+  };
+
+  const reorderProjects = (from: number, to: number) => {
+    if (from === to || to < 0 || to >= data.projects.length) return;
+    onChange({ ...data, projects: moveItem(data.projects, from, to) });
+    setExpandedProjects((prev) => remapIndexedFlags(prev, data.projects.length, from, to));
+  };
+
+  const reorderProjectItems = (projectIdx: number, from: number, to: number) => {
+    const items = data.projects[projectIdx]?.items ?? [];
+    if (from === to || to < 0 || to >= items.length) return;
+    updateProject(projectIdx, { items: moveItem(items, from, to) });
   };
 
   const updateEdu = (idx: number, patch: Partial<Education>) => {
@@ -168,7 +184,29 @@ export function VisualEditor({ data, onChange }: VisualEditorProps) {
               placeholder="Your Name"
             />
           </div>
+          <div>
+            <label className="block text-xs font-medium text-stone-600 mb-1">
+              Target Headline <span className="text-stone-400 font-normal">(optional · Modern ATS)</span>
+            </label>
+            <input
+              value={data.headline ?? ''}
+              onChange={(e) => onChange({ ...data, headline: e.target.value })}
+              className={inputCls}
+              placeholder="e.g. Senior Backend Engineer — Distributed Systems & Payments"
+            />
+          </div>
           <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-stone-600 mb-1">Location</label>
+              <input
+                value={data.contact.location ?? ''}
+                onChange={(e) =>
+                  onChange({ ...data, contact: { ...data.contact, location: e.target.value } })
+                }
+                className={inputCls}
+                placeholder="San Francisco, CA (Open to Remote)"
+              />
+            </div>
             <div>
               <label className="block text-xs font-medium text-stone-600 mb-1">Email</label>
               <input
@@ -586,14 +624,76 @@ export function VisualEditor({ data, onChange }: VisualEditorProps) {
         <div className="space-y-2.5">
           {data.projects.map((proj, pIdx) => {
             const isOpen = !!expandedProjects[pIdx];
+            const isDraggingProject = dragProjectIdx === pIdx;
+            const isProjectDropTarget =
+              dragProjectIdx !== null &&
+              dragOverProjectIdx === pIdx &&
+              dragProjectIdx !== pIdx;
+            const projectItems = proj.items ?? [];
             return (
               <div
                 key={pIdx}
-                className={`rounded-lg border ${
+                data-project-card=""
+                onDragOver={(e) => {
+                  if (dragProjectIdx === null) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  e.dataTransfer.dropEffect = 'move';
+                  if (dragOverProjectIdx !== pIdx) setDragOverProjectIdx(pIdx);
+                }}
+                onDragLeave={(e) => {
+                  if (
+                    dragProjectIdx !== null &&
+                    dragOverProjectIdx === pIdx &&
+                    !e.currentTarget.contains(e.relatedTarget as Node)
+                  ) {
+                    setDragOverProjectIdx(null);
+                  }
+                }}
+                onDrop={(e) => {
+                  if (dragProjectIdx === null) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (dragProjectIdx !== pIdx) {
+                    reorderProjects(dragProjectIdx, pIdx);
+                  }
+                  setDragProjectIdx(null);
+                  setDragOverProjectIdx(null);
+                }}
+                className={`rounded-lg border transition-all ${
                   proj.hide ? 'border-stone-200/80 bg-stone-50/70 opacity-70' : 'border-stone-200'
+                } ${isDraggingProject ? 'opacity-50' : ''} ${
+                  isProjectDropTarget
+                    ? `ring-1 ring-sky-400/70 ${
+                        dragProjectIdx > pIdx ? 'border-t-2 border-t-sky-500' : 'border-b-2 border-b-sky-500'
+                      }`
+                    : ''
                 }`}
               >
                 <div className="px-3 py-2 flex items-center justify-between gap-2 bg-stone-50/50 border-b border-stone-100">
+                  <span
+                    draggable
+                    onDragStart={(e) => {
+                      e.stopPropagation();
+                      setDragProjectIdx(pIdx);
+                      setDragOverProjectIdx(pIdx);
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', `project:${pIdx}`);
+                      const cardEl = e.currentTarget.closest('[data-project-card]') as HTMLElement | null;
+                      if (cardEl && e.dataTransfer.setDragImage) {
+                        e.dataTransfer.setDragImage(cardEl, 20, 20);
+                      }
+                    }}
+                    onDragEnd={() => {
+                      setDragProjectIdx(null);
+                      setDragOverProjectIdx(null);
+                    }}
+                    title="Drag to reorder project"
+                    aria-label={`Drag to reorder ${proj.name || 'project'}`}
+                    className="w-5 h-7 -ml-1 inline-flex items-center justify-center rounded text-stone-400 hover:text-stone-600 hover:bg-stone-200/60 cursor-grab active:cursor-grabbing shrink-0"
+                  >
+                    <GripVertical className="w-3.5 h-3.5" />
+                  </span>
                   <button
                     type="button"
                     onClick={() =>
@@ -619,6 +719,7 @@ export function VisualEditor({ data, onChange }: VisualEditorProps) {
                     <button
                       type="button"
                       onClick={() => updateProject(pIdx, { hide: !proj.hide })}
+                      title={proj.hide ? 'Show on resume' : 'Hide from resume'}
                       className={`w-7 h-7 inline-flex items-center justify-center rounded ${
                         proj.hide ? 'text-stone-400 hover:bg-stone-200/60' : 'text-sky-700 hover:bg-sky-50'
                       }`}
@@ -627,13 +728,35 @@ export function VisualEditor({ data, onChange }: VisualEditorProps) {
                     </button>
                     <button
                       type="button"
-                      onClick={() =>
+                      disabled={pIdx === 0}
+                      onClick={() => reorderProjects(pIdx, pIdx - 1)}
+                      className="w-7 h-7 inline-flex items-center justify-center rounded text-stone-400 hover:text-stone-700 hover:bg-stone-200/60 disabled:opacity-30"
+                      title="Move up"
+                    >
+                      <ArrowUp className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={pIdx === data.projects.length - 1}
+                      onClick={() => reorderProjects(pIdx, pIdx + 1)}
+                      className="w-7 h-7 inline-flex items-center justify-center rounded text-stone-400 hover:text-stone-700 hover:bg-stone-200/60 disabled:opacity-30"
+                      title="Move down"
+                    >
+                      <ArrowDown className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
                         onChange({
                           ...data,
                           projects: data.projects.filter((_, i) => i !== pIdx),
-                        })
-                      }
+                        });
+                        setExpandedProjects((prev) =>
+                          removeIndexedFlag(prev, data.projects.length, pIdx),
+                        );
+                      }}
                       className="w-7 h-7 inline-flex items-center justify-center rounded text-stone-400 hover:text-red-600 hover:bg-red-50"
+                      title="Remove project"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -707,32 +830,131 @@ export function VisualEditor({ data, onChange }: VisualEditorProps) {
                           <Plus className="w-3 h-3" /> Bullet
                         </button>
                       </div>
-                      {(proj.items ?? []).map((item, bIdx) => (
-                        <div key={bIdx} className="flex items-start gap-1.5">
-                          <span className="text-stone-400 text-xs mt-2">•</span>
-                          <textarea
-                            rows={2}
-                            value={item}
-                            onChange={(e) => {
-                              const next = [...(proj.items ?? [])];
-                              next[bIdx] = e.target.value;
-                              updateProject(pIdx, { items: next });
+                      {projectItems.map((item, bIdx) => {
+                        const isDraggingItem =
+                          dragProjectItem?.projectIdx === pIdx && dragProjectItem?.itemIdx === bIdx;
+                        const isItemDropTarget =
+                          dragProjectItem?.projectIdx === pIdx &&
+                          dragOverProjectItem?.projectIdx === pIdx &&
+                          dragOverProjectItem?.itemIdx === bIdx &&
+                          dragProjectItem.itemIdx !== bIdx;
+                        return (
+                          <div
+                            key={bIdx}
+                            data-project-item=""
+                            onDragOver={(e) => {
+                              if (!dragProjectItem || dragProjectItem.projectIdx !== pIdx) return;
+                              e.preventDefault();
+                              e.stopPropagation();
+                              e.dataTransfer.dropEffect = 'move';
+                              if (
+                                dragOverProjectItem?.projectIdx !== pIdx ||
+                                dragOverProjectItem?.itemIdx !== bIdx
+                              ) {
+                                setDragOverProjectItem({ projectIdx: pIdx, itemIdx: bIdx });
+                              }
                             }}
-                            className="flex-1 px-2 py-1.5 text-xs leading-relaxed rounded border border-stone-200 bg-white focus:border-sky-500 outline-none resize-y"
-                          />
-                          <button
-                            type="button"
-                            onClick={() =>
-                              updateProject(pIdx, {
-                                items: (proj.items ?? []).filter((_, i) => i !== bIdx),
-                              })
-                            }
-                            className="mt-1 p-1 text-stone-300 hover:text-red-500"
+                            onDragLeave={(e) => {
+                              if (
+                                dragProjectItem?.projectIdx === pIdx &&
+                                dragOverProjectItem?.projectIdx === pIdx &&
+                                dragOverProjectItem?.itemIdx === bIdx &&
+                                !e.currentTarget.contains(e.relatedTarget as Node)
+                              ) {
+                                setDragOverProjectItem(null);
+                              }
+                            }}
+                            onDrop={(e) => {
+                              if (!dragProjectItem || dragProjectItem.projectIdx !== pIdx) return;
+                              e.preventDefault();
+                              e.stopPropagation();
+                              if (dragProjectItem.itemIdx !== bIdx) {
+                                reorderProjectItems(pIdx, dragProjectItem.itemIdx, bIdx);
+                              }
+                              setDragProjectItem(null);
+                              setDragOverProjectItem(null);
+                            }}
+                            className={`flex items-start gap-1.5 rounded-md py-0.5 px-1 -mx-1 border-y-2 transition-colors ${
+                              isItemDropTarget
+                                ? dragProjectItem.itemIdx > bIdx
+                                  ? 'border-t-sky-500 border-b-transparent bg-sky-50/40'
+                                  : 'border-b-sky-500 border-t-transparent bg-sky-50/40'
+                                : 'border-transparent'
+                            } ${isDraggingItem ? 'opacity-45 bg-stone-50' : ''}`}
                           >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      ))}
+                            <span
+                              draggable
+                              onDragStart={(e) => {
+                                e.stopPropagation();
+                                setDragProjectItem({ projectIdx: pIdx, itemIdx: bIdx });
+                                setDragOverProjectItem({ projectIdx: pIdx, itemIdx: bIdx });
+                                e.dataTransfer.effectAllowed = 'move';
+                                e.dataTransfer.setData('text/plain', `project:${pIdx}:item:${bIdx}`);
+                                const rowEl = e.currentTarget.closest(
+                                  '[data-project-item]',
+                                ) as HTMLElement | null;
+                                if (rowEl && e.dataTransfer.setDragImage) {
+                                  e.dataTransfer.setDragImage(rowEl, 16, 16);
+                                }
+                              }}
+                              onDragEnd={() => {
+                                setDragProjectItem(null);
+                                setDragOverProjectItem(null);
+                              }}
+                              title="Drag to reorder highlight"
+                              aria-label={`Drag to reorder highlight ${bIdx + 1}`}
+                              className="mt-1.5 p-0.5 rounded text-stone-400 hover:text-stone-600 hover:bg-stone-100 cursor-grab active:cursor-grabbing shrink-0"
+                            >
+                              <GripVertical className="w-3.5 h-3.5" />
+                            </span>
+                            <textarea
+                              rows={2}
+                              value={item}
+                              onChange={(e) => {
+                                const next = [...projectItems];
+                                next[bIdx] = e.target.value;
+                                updateProject(pIdx, { items: next });
+                              }}
+                              className="flex-1 px-2 py-1.5 text-xs leading-relaxed rounded border border-stone-200 bg-white focus:border-sky-500 outline-none resize-y"
+                            />
+                            <div className="flex flex-col gap-0.5 mt-0.5 shrink-0">
+                              <button
+                                type="button"
+                                disabled={bIdx === 0}
+                                onClick={() => reorderProjectItems(pIdx, bIdx, bIdx - 1)}
+                                title="Move highlight up"
+                                aria-label={`Move highlight ${bIdx + 1} up`}
+                                className="w-5 h-5 inline-flex items-center justify-center rounded text-stone-400 hover:text-stone-700 hover:bg-stone-100 disabled:opacity-30"
+                              >
+                                <ArrowUp className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={bIdx === projectItems.length - 1}
+                                onClick={() => reorderProjectItems(pIdx, bIdx, bIdx + 1)}
+                                title="Move highlight down"
+                                aria-label={`Move highlight ${bIdx + 1} down`}
+                                className="w-5 h-5 inline-flex items-center justify-center rounded text-stone-400 hover:text-stone-700 hover:bg-stone-100 disabled:opacity-30"
+                              >
+                                <ArrowDown className="w-3 h-3" />
+                              </button>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateProject(pIdx, {
+                                  items: projectItems.filter((_, i) => i !== bIdx),
+                                })
+                              }
+                              title="Remove highlight"
+                              aria-label={`Remove highlight ${bIdx + 1}`}
+                              className="mt-1 p-1 text-stone-300 hover:text-red-500 shrink-0"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 )}

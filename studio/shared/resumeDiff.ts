@@ -1,4 +1,6 @@
 import type { ResumeConfig, ResumeData } from './schema.js';
+import { getTemplatePack } from './templates.js';
+import { resolveTemplateFormatting } from './templateStyles.js';
 
 export interface ResumeDiffItem {
   area: string;
@@ -16,12 +18,16 @@ export function computeResumeDiffs(
 ): ResumeDiffItem[] {
   const diffs: ResumeDiffItem[] = [];
 
+  if ((roleData.headline ?? '').trim() !== (masterData.headline ?? '').trim()) {
+    diffs.push({ area: 'Headline', detail: 'Customized target headline for this role' });
+  }
+
   if (roleData.summary.trim() !== masterData.summary.trim()) {
     diffs.push({ area: 'Summary', detail: 'Customized overview paragraph for this role' });
   }
 
   // Contact field changes
-  const contactFields = ['email', 'phone', 'linkedin', 'github', 'website'] as const;
+  const contactFields = ['email', 'phone', 'location', 'linkedin', 'github', 'website'] as const;
   const changedContact = contactFields.filter(
     (f) => (roleData.contact[f] ?? '').trim() !== (masterData.contact[f] ?? '').trim()
   );
@@ -30,6 +36,24 @@ export function computeResumeDiffs(
       area: 'Contact',
       detail: `Customized ${changedContact.join(', ')}`,
     });
+  }
+
+  const rolePack = getTemplatePack(roleConfig.template_name);
+  const masterPack = getTemplatePack(masterConfig.template_name);
+  if (rolePack.id !== masterPack.id) {
+    diffs.push({
+      area: 'Template',
+      detail: `${rolePack.name} (Master: ${masterPack.name})`,
+    });
+  } else {
+    const roleFmt = resolveTemplateFormatting(roleConfig, rolePack.id);
+    const masterFmt = resolveTemplateFormatting(masterConfig, rolePack.id);
+    if (JSON.stringify(roleFmt) !== JSON.stringify(masterFmt)) {
+      diffs.push({
+        area: 'Formatting',
+        detail: 'Customized typography & spacing',
+      });
+    }
   }
 
   if (
@@ -171,6 +195,11 @@ export function pullUpdatesFromMaster(
   const projectHideByName = new Map(roleData.projects.map((p) => [p.name, Boolean(p.hide)]));
   const eduHideByInst = new Map(roleData.education.map((e) => [e.institution, Boolean(e.hide)]));
 
+  const headline =
+    preserveCustomSummary && (roleData.headline ?? '').trim() !== ''
+      ? roleData.headline
+      : masterData.headline;
+
   const summary =
     preserveCustomSummary && roleData.summary.trim() !== ''
       ? roleData.summary
@@ -178,6 +207,7 @@ export function pullUpdatesFromMaster(
 
   return {
     ...masterData,
+    headline,
     summary,
     experience: masterData.experience.map((job) => ({
       ...job,

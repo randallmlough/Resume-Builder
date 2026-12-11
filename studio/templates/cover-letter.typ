@@ -1,5 +1,6 @@
 // Cover Letter Template (Typst)
-// Reads /resume.json, /config.json, and includes /cover-letter-body.typ from the virtual filesystem.
+// Reads /resume.json, /config.json (template_styles.single-column.coverLetter),
+// and includes /cover-letter-body.typ from the virtual filesystem.
 
 #let data = json("/resume.json")
 #let cfg = json("/config.json")
@@ -20,13 +21,53 @@
 #let page-marker-hide = cfg.at("page_marker", default: (:)).at("hide", default: false)
 #let contact-hide = cfg.at("contact", default: (:)).at("hide", default: false)
 
+// Per-template Cover Letter formatting tokens
+#let fmt = cfg.at("template_styles", default: (:)).at("single-column", default: (:)).at("coverLetter", default: (:))
+#let fmt-page = fmt.at("page", default: (:))
+#let fmt-hdr = fmt.at("header", default: (:))
+#let fmt-body = fmt.at("body", default: (:))
+#let fmt-hdg = fmt.at("heading", default: (:))
+#let fmt-list = fmt.at("list", default: (:))
+
+#let cl-margin-x = float(fmt-page.at("marginX", default: 0.78)) * 1in
+#let cl-margin-top = float(fmt-page.at("marginTop", default: 0.58)) * 1in
+#let cl-margin-bottom = float(fmt-page.at("marginBottom", default: 0.65)) * 1in
+
+#let cl-name-size = float(fmt-hdr.at("nameSize", default: 24)) * 1pt
+#let cl-name-weight = str(fmt-hdr.at("nameWeight", default: "bold"))
+#let cl-name-tracking = float(fmt-hdr.at("nameTracking", default: 0)) * 1em
+#let cl-head-size = float(fmt-hdr.at("headlineSize", default: 10.5)) * 1pt
+#let cl-contact-size = float(fmt-hdr.at("contactSize", default: 9.4)) * 1pt
+#let cl-item-spacing = float(fmt-hdr.at("itemSpacing", default: 5.5)) * 1pt
+#let cl-space-after = float(fmt-hdr.at("spaceAfter", default: 20)) * 1pt
+
+#let cl-body-size = float(fmt-body.at("fontSize", default: 10.3)) * 1pt
+#let cl-body-weight = str(fmt-body.at("weight", default: "regular"))
+#let cl-body-leading = float(fmt-body.at("leading", default: 0.68)) * 1em
+#let cl-body-tracking = float(fmt-body.at("tracking", default: 0)) * 1em
+#let cl-par-spacing = float(fmt-body.at("paragraphSpacing", default: 16.5)) * 1pt
+
+#let cl-hdg-size = float(fmt-hdg.at("fontSize", default: 11.2)) * 1pt
+#let cl-hdg-weight = str(fmt-hdg.at("weight", default: "bold"))
+#let cl-hdg-tracking = float(fmt-hdg.at("tracking", default: 0)) * 1em
+#let cl-hdg-before = float(fmt-hdg.at("spaceBefore", default: 18)) * 1pt
+#let cl-hdg-after = float(fmt-hdg.at("spaceAfter", default: 8)) * 1pt
+
+#let cl-list-size = float(fmt-list.at("fontSize", default: 10.3)) * 1pt
+#let cl-list-leading = float(fmt-list.at("leading", default: 0.68)) * 1em
+#let cl-list-before = float(fmt-list.at("spaceBefore", default: 2)) * 1pt
+#let cl-list-after = float(fmt-list.at("spaceAfter", default: 12)) * 1pt
+#let cl-list-gap = float(fmt-list.at("itemSpacing", default: 8)) * 1pt
+#let cl-list-indent = float(fmt-list.at("indent", default: 0.9)) * 1em
+#let cl-list-marker-gap = float(fmt-list.at("markerGap", default: 0.55)) * 1em
+
 #let ensure-url(u) = {
   let s = str(u).trim()
   if s.starts-with("http://") or s.starts-with("https://") { s } else { "https://" + s }
 }
 
 #let sep = [#h(0.45em)#text(fill: muted)[|]#h(0.45em)]
-#let bullet-marker = pad(top: 3.4pt, circle(radius: 1.35pt, fill: ink))
+#let bullet-marker = pad(top: cl-list-size * 0.33, circle(radius: 1.35pt, fill: ink))
 
 #set document(
   title: data.at("name", default: "Cover Letter") + " — Cover Letter",
@@ -35,7 +76,7 @@
 
 #set page(
   paper: "us-letter",
-  margin: (left: 0.78in, right: 0.78in, top: 0.58in, bottom: 0.65in),
+  margin: (left: cl-margin-x, right: cl-margin-x, top: cl-margin-top, bottom: cl-margin-bottom),
   footer-descent: 0.16in,
   footer: context {
     if not page-marker-hide and counter(page).get().first() > 1 {
@@ -57,67 +98,112 @@
 // ==========================================
 // HEADER
 // ==========================================
+#let headline = str(data.at("headline", default: "")).trim()
 #let contact = data.at("contact", default: (:))
 #let contact-items = ()
 #if not contact-hide {
+  let loc = str(contact.at("location", default: "")).trim()
+  if loc != "" {
+    contact-items.push(box[#loc])
+  }
   let phone = str(contact.at("phone", default: "")).trim()
   if phone != "" {
-    contact-items.push(link("tel:" + phone)[#phone])
+    contact-items.push(box(link("tel:" + phone)[#phone]))
   }
   let email = str(contact.at("email", default: "")).trim()
   if email != "" {
-    contact-items.push(link("mailto:" + email)[#email])
+    contact-items.push(box(link("mailto:" + email)[#email]))
   }
   let linkedin = str(contact.at("linkedin", default: "")).trim()
   if linkedin != "" {
-    contact-items.push(link(ensure-url(linkedin))[LinkedIn])
+    contact-items.push(box(link(ensure-url(linkedin))[LinkedIn]))
   }
   let github = str(contact.at("github", default: "")).trim()
   if github != "" {
-    contact-items.push(link(ensure-url(github))[GitHub])
+    contact-items.push(box(link(ensure-url(github))[GitHub]))
+  }
+  let website = str(contact.at("website", default: "")).trim()
+  if website != "" {
+    contact-items.push(box(link(ensure-url(website))[Website]))
   }
 }
 
 #align(center)[
   #stack(
     dir: ttb,
-    spacing: 5.5pt,
-    text(font: serif-font, size: 24pt, weight: "bold", fill: accent)[#smallcaps(data.at("name", default: ""))],
+    spacing: cl-item-spacing,
+    text(
+      font: serif-font,
+      size: cl-name-size,
+      weight: cl-name-weight,
+      tracking: cl-name-tracking,
+      fill: accent,
+    )[#smallcaps(data.at("name", default: ""))],
+    ..if headline != "" {
+      (text(size: cl-head-size, fill: muted)[#headline],)
+    } else { () },
     ..if contact-items.len() > 0 {
-      (text(size: 9.4pt)[#contact-items.join(sep)],)
-    } else {
-      ()
-    },
+      (text(size: cl-contact-size)[#contact-items.join(sep)],)
+    } else { () },
   )
 ]
 
 #v(10pt, weak: true)
 #line(length: 100%, stroke: 0.5pt + luma(200))
-#v(20pt, weak: true)
+#v(cl-space-after, weak: true)
 
 // ==========================================
 // BODY (Merriweather serif)
 // ==========================================
-#set text(font: serif-font, size: 10.3pt, fill: ink)
+#set text(
+  font: serif-font,
+  size: cl-body-size,
+  weight: cl-body-weight,
+  tracking: cl-body-tracking,
+  fill: ink,
+)
 #set par(
   first-line-indent: 0pt,
-  leading: 0.68em,
-  spacing: 16.5pt,
+  leading: cl-body-leading,
+  spacing: cl-par-spacing,
   justify: false,
 )
 #set list(
   marker: bullet-marker,
-  indent: 0.9em,
-  body-indent: 0.55em,
+  indent: cl-list-indent,
+  body-indent: cl-list-marker-gap,
   tight: false,
-  spacing: 8pt,
+  spacing: cl-list-gap,
 )
 #set enum(
-  indent: 0.9em,
-  body-indent: 0.55em,
+  indent: cl-list-indent,
+  body-indent: cl-list-marker-gap,
   tight: false,
-  spacing: 8pt,
+  spacing: cl-list-gap,
 )
+
+#show heading: it => block(sticky: true, above: cl-hdg-before, below: cl-hdg-after)[
+  #text(
+    font: serif-font,
+    size: cl-hdg-size,
+    weight: cl-hdg-weight,
+    tracking: cl-hdg-tracking,
+    fill: accent,
+  )[#it.body]
+]
+
+#show list: it => block(above: cl-list-before, below: cl-list-after)[
+  #set text(size: cl-list-size)
+  #set par(leading: cl-list-leading)
+  #it
+]
+
+#show enum: it => block(above: cl-list-before, below: cl-list-after)[
+  #set text(size: cl-list-size)
+  #set par(leading: cl-list-leading)
+  #it
+]
+
 #show link: it => text(fill: accent)[#underline(offset: 1.8pt, stroke: 0.45pt + accent.lighten(25%))[#it]]
 #show raw.where(block: false): it => box(
   fill: luma(244),

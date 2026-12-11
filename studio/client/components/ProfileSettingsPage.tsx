@@ -82,6 +82,10 @@ interface ProfileSettingsPageProps {
   onSeedFromRepo: () => void;
   onImportJson: (jsonText: string) => void;
   onExportJson: () => void;
+  unsubmittedJobCount: number;
+  submittedJobCount: number;
+  applyingDefaultTemplate: boolean;
+  onApplyDefaultToUnsubmitted: () => Promise<void>;
 }
 
 const inputCls =
@@ -123,6 +127,10 @@ export function ProfileSettingsPage({
   onSeedFromRepo,
   onImportJson,
   onExportJson,
+  unsubmittedJobCount,
+  submittedJobCount,
+  applyingDefaultTemplate,
+  onApplyDefaultToUnsubmitted,
 }: ProfileSettingsPageProps) {
   const [section, setSection] = useState<ProfileSection>('personal');
   const [newSkillByCat, setNewSkillByCat] = useState<Record<string, string>>({});
@@ -391,7 +399,39 @@ export function ProfileSettingsPage({
                     />
                   </div>
 
+                  <div>
+                    <label className="block text-xs font-semibold text-stone-700 mb-1.5">
+                      Target Headline{' '}
+                      <span className="text-stone-400 font-normal">
+                        (optional — shown below your name in Modern ATS)
+                      </span>
+                    </label>
+                    <input
+                      value={data.headline ?? ''}
+                      onChange={(e) => onDataChange({ ...data, headline: e.target.value })}
+                      className={inputCls}
+                      placeholder="e.g. Senior Backend Engineer — Distributed Systems & Payments"
+                    />
+                  </div>
+
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-semibold text-stone-700 mb-1.5">
+                        Location{' '}
+                        <span className="text-stone-400 font-normal">(optional)</span>
+                      </label>
+                      <input
+                        value={data.contact.location ?? ''}
+                        onChange={(e) =>
+                          onDataChange({
+                            ...data,
+                            contact: { ...data.contact, location: e.target.value },
+                          })
+                        }
+                        className={inputCls}
+                        placeholder="San Francisco, CA (Open to Remote)"
+                      />
+                    </div>
                     <div>
                       <label className="block text-xs font-semibold text-stone-700 mb-1.5">
                         Email Address
@@ -1309,7 +1349,15 @@ export function ProfileSettingsPage({
                 </div>
 
                 <div className="-m-5">
-                  <StylePanel config={config} onChange={onConfigChange} />
+                  <StylePanel
+                    config={config}
+                    onChange={onConfigChange}
+                    isMaster
+                    unsubmittedJobCount={unsubmittedJobCount}
+                    submittedJobCount={submittedJobCount}
+                    applyingDefaultTemplate={applyingDefaultTemplate}
+                    onApplyDefaultToUnsubmitted={onApplyDefaultToUnsubmitted}
+                  />
                 </div>
               </>
             )}

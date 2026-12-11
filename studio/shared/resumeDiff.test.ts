@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_CONFIG, ResumeDataSchema } from './schema.js';
+import { applyTemplatePackToConfig } from './templates.js';
+import { updateTemplateFormatting } from './templateStyles.js';
 import { computeResumeDiffs, pullUpdatesFromMaster } from './resumeDiff.js';
 
 describe('resumeDiff & Master sync', () => {
@@ -60,5 +62,48 @@ describe('resumeDiff & Master sync', () => {
     expect(synced.experience[0].positions[0].responsibilities[0]).toBe('Updated Master bullet');
     expect(synced.experience[1].hide).toBe(true);
     expect(synced.projects[1].hide).toBe(false);
+  });
+
+  it('detects template, headline, and contact location differences and preserves custom headline on sync', () => {
+    const masterWithHeadline = ResumeDataSchema.parse({
+      ...master,
+      headline: 'Senior Software Engineer',
+      contact: { location: 'Seattle, WA' },
+    });
+    const roleData = ResumeDataSchema.parse({
+      ...masterWithHeadline,
+      headline: 'Staff Platform Engineer',
+      contact: { location: 'Remote' },
+    });
+    const roleConfig = applyTemplatePackToConfig(DEFAULT_CONFIG, 'ats-modern');
+
+    const diffs = computeResumeDiffs(masterWithHeadline, DEFAULT_CONFIG, roleData, roleConfig);
+    expect(diffs.some((d) => d.area === 'Template' && d.detail.includes('Modern ATS'))).toBe(true);
+    expect(diffs.some((d) => d.area === 'Headline')).toBe(true);
+    expect(diffs.some((d) => d.area === 'Contact' && d.detail.includes('location'))).toBe(true);
+
+    const synced = pullUpdatesFromMaster(
+      ResumeDataSchema.parse({ ...masterWithHeadline, headline: 'Updated Master Headline' }),
+      roleData,
+      true
+    );
+    expect(synced.headline).toBe('Staff Platform Engineer');
+
+    // Same template with customized formatting reports a Formatting diff
+    const customFormattedRoleConfig = updateTemplateFormatting(
+      DEFAULT_CONFIG,
+      'single-column',
+      (cur) => ({
+        ...cur,
+        resume: { ...cur.resume, list: { ...cur.resume.list, itemSpacing: 6 } },
+      })
+    );
+    const fmtDiffs = computeResumeDiffs(
+      masterWithHeadline,
+      DEFAULT_CONFIG,
+      masterWithHeadline,
+      customFormattedRoleConfig
+    );
+    expect(fmtDiffs.some((d) => d.area === 'Formatting')).toBe(true);
   });
 });

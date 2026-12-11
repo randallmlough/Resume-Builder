@@ -13,6 +13,7 @@ import type {
   ResumeSnapshotRecord,
   RoleContactRecord,
 } from '@shared/schema';
+import type { TemplatePackId } from '@shared/templates';
 
 export class ApiConflictError<T = unknown> extends Error {
   readonly status = 409;
@@ -90,6 +91,18 @@ export const api = {
   seedFromRepo: () =>
     request<ResumeRecord>('/api/seed-from-repo', {
       method: 'POST',
+    }),
+
+  applyDefaultTemplateToUnsubmitted: (templateId?: TemplatePackId) =>
+    request<{
+      templateId: TemplatePackId;
+      masterResume: ResumeRecord;
+      updatedCount: number;
+      skippedSubmittedCount: number;
+      updatedResumes: ResumeRecord[];
+    }>('/api/resumes/apply-default-template', {
+      method: 'POST',
+      body: JSON.stringify(templateId ? { templateId } : {}),
     }),
 
   // ── Companies & Job Postings ──────────────────────────────────────────────

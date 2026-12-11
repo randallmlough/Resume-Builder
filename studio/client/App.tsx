@@ -34,6 +34,12 @@ import {
   type ResumeSnapshotRecord,
   type RoleContactRecord,
 } from '@shared/schema';
+import {
+  applyTemplatePackToConfig,
+  getTemplatePack,
+  isJobSubmitted,
+  type TemplatePackId,
+} from '@shared/templates';
 import { api, ApiConflictError } from './api';
 import { useTypst } from './typst/useTypst';
 import { mergePdfsWithAttachments } from './pdf/mergePdf';
@@ -53,7 +59,7 @@ import { RecommendationsPanel } from './components/RecommendationsPanel';
 import { PreviewPane } from './components/PreviewPane';
 
 type ResumeTab = 'details' | 'visual' | 'json' | 'style' | 'letters';
-type CoverLetterTab = 'write' | 'letters';
+type CoverLetterTab = 'write' | 'style' | 'letters';
 
 export function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -78,6 +84,7 @@ export function App() {
   );
   const [uploadingRecommendation, setUploadingRecommendation] = useState(false);
   const [syncingMaster, setSyncingMaster] = useState(false);
+  const [applyingDefaultTemplate, setApplyingDefaultTemplate] = useState(false);
 
   const [mode, setMode] = useState<'resume' | 'cover-letter'>('resume');
   const [resumeTab, setResumeTab] = useState<ResumeTab>('visual');
@@ -185,6 +192,25 @@ export function App() {
   }, [resumeAttachments, coverLetterAttachments]);
 
   const hasCoverLetter = Boolean(activeLetter && activeLetter.bodyMarkdown.trim().length > 0);
+
+  const activeJobSubmitted = useMemo(
+    () => Boolean(view === 'role' && activeJob && isJobSubmitted(activeJob)),
+    [view, activeJob]
+  );
+
+  const templateLockedReason = activeJobSubmitted
+    ? 'Template is locked because this application has already been submitted.'
+    : undefined;
+
+  const { unsubmittedJobCount, submittedJobCount } = useMemo(() => {
+    let unsubmitted = 0;
+    let submitted = 0;
+    for (const j of jobs) {
+      if (isJobSubmitted(j)) submitted++;
+      else unsubmitted++;
+    }
+    return { unsubmittedJobCount: unsubmitted, submittedJobCount: submitted };
+  }, [jobs]);
 
   const masterHasUpdates = Boolean(
     view === 'role' &&
@@ -744,13 +770,65 @@ export function App() {
   const handleResumeConfigChange = useCallback(
     (nextConfig: ResumeConfig) => {
       if (!activeResume) return;
+      const safeConfig = activeJobSubmitted
+        ? {
+            ...nextConfig,
+            template_name: activeResume.config.template_name,
+            cover_letter_template_name: activeResume.config.cover_letter_template_name,
+          }
+        : nextConfig;
       setResumes((prev) =>
-        prev.map((r) => (r.id === activeResume.id ? { ...r, config: nextConfig } : r))
+        prev.map((r) => (r.id === activeResume.id ? { ...r, config: safeConfig } : r))
       );
-      scheduleResumeSave(activeResume.id, { config: nextConfig });
+      scheduleResumeSave(activeResume.id, { config: safeConfig });
     },
-    [activeResume, scheduleResumeSave]
+    [activeResume, activeJobSubmitted, scheduleResumeSave]
   );
+
+  const handleSelectPreviewTemplate = useCallback(
+    (templateId: TemplatePackId) => {
+      if (!activeResume || activeJobSubmitted) return;
+      handleResumeConfigChange(applyTemplatePackToConfig(activeResume.config, templateId));
+    },
+    [activeResume, activeJobSubmitted, handleResumeConfigChange]
+  );
+
+  const handleApplyDefaultTemplateToUnsubmitted = useCallback(async () => {
+    if (!masterResume) return;
+    setApplyingDefaultTemplate(true);
+    try {
+      if (saveTimerRef.current && dirtyRecordsRef.current.resumes.has(masterResume.id)) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      const targetTemplateId = getTemplatePack(masterResume.config.template_name).id;
+      const res = await api.applyDefaultTemplateToUnsubmitted(targetTemplateId);
+      const updatedMap = new Map<string, ResumeRecord>();
+      updatedMap.set(res.masterResume.id, res.masterResume);
+      for (const r of res.updatedResumes) {
+        updatedMap.set(r.id, r);
+      }
+      for (const [id, rec] of updatedMap) {
+        serverUpdatedAtRef.current.resumes.set(id, rec.updatedAt);
+        dirtyRecordsRef.current.resumes.delete(id);
+      }
+      setResumes((prev) => prev.map((r) => updatedMap.get(r.id) ?? r));
+      setSaveStatus('saved');
+      setAgentSyncToast(
+        `Applied ${getTemplatePack(res.templateId).name} to ${res.updatedCount} unsubmitted job${res.updatedCount === 1 ? '' : 's'}${
+          res.skippedSubmittedCount > 0
+            ? ` (${res.skippedSubmittedCount} submitted locked)`
+            : ''
+        }`
+      );
+      window.setTimeout(() => setAgentSyncToast(null), 3500);
+    } catch (err) {
+      setAgentSyncToast(err instanceof Error ? err.message : 'Failed to apply default template');
+      window.setTimeout(() => setAgentSyncToast(null), 3500);
+    } finally {
+      setApplyingDefaultTemplate(false);
+    }
+  }, [masterResume]);
 
   // Company & Job Posting handlers
   const handleOpenNewJobModal = (companyId?: string) => {
@@ -1407,6 +1485,10 @@ export function App() {
           onSeedFromRepo={handleSeedFromRepo}
           onImportJson={handleImportJson}
           onExportJson={handleExportJson}
+          unsubmittedJobCount={unsubmittedJobCount}
+          submittedJobCount={submittedJobCount}
+          applyingDefaultTemplate={applyingDefaultTemplate}
+          onApplyDefaultToUnsubmitted={handleApplyDefaultTemplateToUnsubmitted}
         />
       ) : view === 'company' && activeCompany ? (
         <CompanyPage
@@ -1744,6 +1826,14 @@ export function App() {
                       <StylePanel
                         config={activeResume.config}
                         onChange={handleResumeConfigChange}
+                        activeDocMode="resume"
+                        isMaster={view === 'master' || activeResume.isMaster}
+                        templateLocked={activeJobSubmitted}
+                        templateLockedReason={templateLockedReason}
+                        unsubmittedJobCount={unsubmittedJobCount}
+                        submittedJobCount={submittedJobCount}
+                        applyingDefaultTemplate={applyingDefaultTemplate}
+                        onApplyDefaultToUnsubmitted={handleApplyDefaultTemplateToUnsubmitted}
                       />
                     )}
                     {activeResume && effectiveResumeTab === 'letters' && (
@@ -1787,6 +1877,18 @@ export function App() {
                     </button>
                     <button
                       type="button"
+                      onClick={() => setCoverLetterTab('style')}
+                      className={`h-7 px-3 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
+                        coverLetterTab === 'style'
+                          ? 'bg-stone-900 text-white'
+                          : 'text-stone-600 hover:bg-stone-100 hover:text-stone-900'
+                      }`}
+                    >
+                      <Palette className="w-3.5 h-3.5" />
+                      Style
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setCoverLetterTab('letters')}
                       className={`h-7 px-3 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
                         coverLetterTab === 'letters'
@@ -1820,6 +1922,19 @@ export function App() {
                         onDelete={handleDeleteLetter}
                         onChange={handleLetterChange}
                       />
+                    ) : coverLetterTab === 'style' && activeResume ? (
+                      <StylePanel
+                        config={activeResume.config}
+                        onChange={handleResumeConfigChange}
+                        activeDocMode="cover-letter"
+                        isMaster={view === 'master' || activeResume.isMaster}
+                        templateLocked={activeJobSubmitted}
+                        templateLockedReason={templateLockedReason}
+                        unsubmittedJobCount={unsubmittedJobCount}
+                        submittedJobCount={submittedJobCount}
+                        applyingDefaultTemplate={applyingDefaultTemplate}
+                        onApplyDefaultToUnsubmitted={handleApplyDefaultTemplateToUnsubmitted}
+                      />
                     ) : activeLetter ? (
                       <RecommendationsPanel
                         targetLabel="Cover Letter"
@@ -1852,7 +1967,17 @@ export function App() {
             </section>
 
             {/* Right Live Typst Preview + Attached Recommendation Pages */}
-            <PreviewPane preview={preview} mode={mode} attachments={activeAttachments} />
+            <PreviewPane
+              preview={preview}
+              mode={mode}
+              attachments={activeAttachments}
+              templateId={
+                activeResume ? getTemplatePack(activeResume.config.template_name).id : undefined
+              }
+              templateLocked={activeJobSubmitted}
+              templateLockedReason={templateLockedReason}
+              onSelectTemplate={handleSelectPreviewTemplate}
+            />
           </main>
         </div>
       )}

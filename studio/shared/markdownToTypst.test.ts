@@ -17,7 +17,7 @@ Special chars: 100% & $50 #tag.
 ---`;
 
     const out = markdownToTypst(md);
-    expect(out).toContain('#text(size: 12pt, weight: "bold")[Intro]');
+    expect(out).toContain('#heading(level: 1, outlined: false)[Intro]');
     expect(out).toContain('#strong[world]');
     expect(out).toContain('#emph[emphasis]');
     expect(out).toContain('#raw("code")');

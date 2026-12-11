@@ -1,8 +1,15 @@
 import { z } from 'zod';
+import {
+  TemplateFormattingOverrideSchema,
+  type TemplateFormattingOverride,
+} from './templateStyles.js';
+
+export type { TemplateFormattingOverride };
 
 export const ContactSchema = z.object({
   email: z.string().default(''),
   phone: z.string().default(''),
+  location: z.string().optional().default(''),
   linkedin: z.string().default(''),
   github: z.string().default(''),
   website: z.string().default(''),
@@ -82,6 +89,7 @@ export const SkillSchema = z.union([
 export const ResumeDataSchema = z.object({
   $schema: z.string().optional(),
   name: z.string().default(''),
+  headline: z.string().optional().default(''),
   contact: ContactSchema.default({}),
   summary: z.string().default(''),
   experience: z.array(JobSchema).default([]),
@@ -124,6 +132,7 @@ export const ResumeConfigSchema = z.object({
   education: BaseSectionConfigSchema.default({ hide: false }),
   projects: BaseSectionConfigSchema.default({ hide: false }),
   awards: BaseSectionConfigSchema.default({ hide: false }),
+  template_styles: z.record(z.string(), TemplateFormattingOverrideSchema).optional().default({}),
 });
 
 export const CreateResumeInputSchema = z.object({

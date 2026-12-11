@@ -450,4 +450,159 @@ describe('Resume Studio API (Hono + Drizzle + SQLite)', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('inherits active default template on new jobs, applies default only to unsubmitted jobs, and locks submitted templates', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-templates-test-'));
+    const { db, sqlite } = createDatabase(':memory:');
+    await seedIfEmpty(db, tmpDir);
+    const app = createApp(db, { uploadsDir: tmpDir, repoRoot: tmpDir });
+
+    try {
+      const [master] = await (await app.request('/api/resumes')).json();
+
+      // Create an unsubmitted job (tailoring) and a submitted job (applied) while Classic is default
+      const unsubmittedRes = await app.request('/api/jobs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          companyName: 'Figma',
+          title: 'Backend Engineer',
+          stage: 'tailoring',
+        }),
+      });
+      expect(unsubmittedRes.status).toBe(201);
+      const unsubmittedBundle = await unsubmittedRes.json();
+
+      const submittedRes = await app.request('/api/jobs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          companyName: 'Vercel',
+          title: 'Platform Engineer',
+          stage: 'applied',
+        }),
+      });
+      expect(submittedRes.status).toBe(201);
+      const submittedBundle = await submittedRes.json();
+
+      // A tailoring job that already has appliedAt set is also considered submitted
+      const appliedAtTailoringRes = await app.request('/api/jobs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          companyName: 'Datadog',
+          title: 'Systems Engineer',
+          stage: 'tailoring',
+        }),
+      });
+      const appliedAtBundle = await appliedAtTailoringRes.json();
+      await app.request(`/api/jobs/${appliedAtBundle.job.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ appliedAt: '2026-12-01T10:00:00.000Z' }),
+      });
+
+      // Customize Master's ats-modern formatting, then switch Master default to ats-modern and apply to unsubmitted jobs
+      await app.request(`/api/resumes/${master.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          config: {
+            ...master.config,
+            template_styles: {
+              'ats-modern': {
+                resume: { list: { itemSpacing: 7.5 } },
+                coverLetter: { body: { fontSize: 11 } },
+              },
+            },
+          },
+        }),
+      });
+
+      const applyRes = await app.request('/api/resumes/apply-default-template', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ templateId: 'ats-modern' }),
+      });
+      expect(applyRes.status).toBe(200);
+      const applyPayload = await applyRes.json();
+      expect(applyPayload.templateId).toBe('ats-modern');
+      expect(applyPayload.masterResume.config.template_name).toBe('ats-modern');
+      expect(applyPayload.masterResume.config.cover_letter_template_name).toBe(
+        'ats-modern-cover-letter'
+      );
+      expect(applyPayload.updatedCount).toBe(1);
+      expect(applyPayload.skippedSubmittedCount).toBe(2);
+
+      // Verify unsubmitted job updated (including Master's ats-modern formatting) while both submitted jobs kept single-column
+      const updatedUnsubmitted = await (
+        await app.request(`/api/resumes/${unsubmittedBundle.resume.id}`)
+      ).json();
+      expect(updatedUnsubmitted.config.template_name).toBe('ats-modern');
+      expect(updatedUnsubmitted.config.cover_letter_template_name).toBe(
+        'ats-modern-cover-letter'
+      );
+      expect(updatedUnsubmitted.config.template_styles['ats-modern']?.resume?.list?.itemSpacing).toBe(
+        7.5
+      );
+      expect(
+        updatedUnsubmitted.config.template_styles['ats-modern']?.coverLetter?.body?.fontSize
+      ).toBe(11);
+
+      const unchangedSubmitted = await (
+        await app.request(`/api/resumes/${submittedBundle.resume.id}`)
+      ).json();
+      expect(unchangedSubmitted.config.template_name).toBe('single-column');
+
+      const unchangedAppliedAt = await (
+        await app.request(`/api/resumes/${appliedAtBundle.resume.id}`)
+      ).json();
+      expect(unchangedAppliedAt.config.template_name).toBe('single-column');
+
+      // Direct PUT changing template on submitted job is rejected with 400
+      const blockedPut = await app.request(`/api/resumes/${submittedBundle.resume.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          config: {
+            ...unchangedSubmitted.config,
+            template_name: 'ats-modern',
+            cover_letter_template_name: 'ats-modern-cover-letter',
+          },
+        }),
+      });
+      expect(blockedPut.status).toBe(400);
+
+      // Non-template config updates on submitted job still succeed
+      const allowedPut = await app.request(`/api/resumes/${submittedBundle.resume.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          config: { ...unchangedSubmitted.config, accent_color: '334155' },
+        }),
+      });
+      expect(allowedPut.status).toBe(200);
+
+      // New jobs created after switching Master default automatically inherit ats-modern
+      const newJobRes = await app.request('/api/jobs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          companyName: 'Cloudflare',
+          title: 'Distributed Systems Engineer',
+          stage: 'saved',
+        }),
+      });
+      expect(newJobRes.status).toBe(201);
+      const newJobBundle = await newJobRes.json();
+      expect(newJobBundle.resume.config.template_name).toBe('ats-modern');
+      expect(newJobBundle.resume.config.cover_letter_template_name).toBe(
+        'ats-modern-cover-letter'
+      );
+      expect(master.id).toBe(applyPayload.masterResume.id);
+    } finally {
+      sqlite.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

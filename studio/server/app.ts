@@ -42,6 +42,12 @@ import {
   type RoleContactRecord,
 } from '../shared/schema.js';
 import { pullUpdatesFromMaster } from '../shared/resumeDiff.js';
+import {
+  applyTemplatePackToConfig,
+  getTemplatePack,
+  isJobSubmitted,
+  isValidTemplateId,
+} from '../shared/templates.js';
 import { withTransaction, type StudioDb } from './db/index.js';
 import {
   companies,
@@ -514,6 +520,110 @@ export function createApp(db: StudioDb, options: CreateAppOptions = {}) {
     return c.json(toResumeRecord(created), 201);
   });
 
+  app.post('/api/resumes/apply-default-template', async (c) => {
+    let requestedTemplateId: string | undefined;
+    try {
+      const body = (await c.req.json()) as { templateId?: string };
+      if (typeof body?.templateId === 'string' && body.templateId.trim() !== '') {
+        requestedTemplateId = body.templateId.trim();
+      }
+    } catch {
+      // empty body ok — use Master's current template
+    }
+
+    if (requestedTemplateId !== undefined && !isValidTemplateId(requestedTemplateId)) {
+      return c.json({ error: `Invalid templateId: ${requestedTemplateId}` }, 400);
+    }
+
+    const outcome = await withTransaction(db, async () => {
+      const masterRow = await findMasterResumeRow();
+      if (!masterRow) return { status: 404 as const };
+
+      const masterConfig = ResumeConfigSchema.parse(JSON.parse(masterRow.configJson));
+      const targetTemplateId = requestedTemplateId ?? getTemplatePack(masterConfig.template_name).id;
+      const now = new Date().toISOString();
+
+      let currentMasterRow = masterRow;
+      if (
+        requestedTemplateId !== undefined &&
+        (getTemplatePack(masterConfig.template_name).id !== targetTemplateId ||
+          masterConfig.cover_letter_template_name !==
+            getTemplatePack(targetTemplateId).coverLetterTemplate)
+      ) {
+        const nextMasterConfig = applyTemplatePackToConfig(masterConfig, targetTemplateId);
+        await db
+          .update(resumes)
+          .set({ configJson: JSON.stringify(nextMasterConfig), updatedAt: now })
+          .where(eq(resumes.id, masterRow.id));
+        const [refreshedMaster] = await db
+          .select()
+          .from(resumes)
+          .where(eq(resumes.id, masterRow.id));
+        if (refreshedMaster) currentMasterRow = refreshedMaster;
+      }
+
+      const allJobs = await db.select().from(jobPostings);
+      const allResumes = await db.select().from(resumes);
+      const resumeById = new Map(allResumes.map((r) => [r.id, r]));
+
+      const updatedResumes: ResumeRecord[] = [];
+      let skippedSubmittedCount = 0;
+      const processedResumeIds = new Set<string>();
+
+      const masterStyleForTarget = masterConfig.template_styles?.[targetTemplateId];
+
+      for (const job of allJobs) {
+        if (isJobSubmitted(job)) {
+          skippedSubmittedCount++;
+          continue;
+        }
+        if (job.resumeId === masterRow.id || processedResumeIds.has(job.resumeId)) {
+          continue;
+        }
+        const roleResume = resumeById.get(job.resumeId);
+        if (!roleResume) continue;
+
+        const roleConfig = ResumeConfigSchema.parse(JSON.parse(roleResume.configJson));
+        const nextRoleConfig = applyTemplatePackToConfig(roleConfig, targetTemplateId);
+        if (masterStyleForTarget) {
+          nextRoleConfig.template_styles = {
+            ...(nextRoleConfig.template_styles ?? {}),
+            [targetTemplateId]: structuredClone(masterStyleForTarget),
+          };
+        }
+        processedResumeIds.add(roleResume.id);
+
+        await db
+          .update(resumes)
+          .set({ configJson: JSON.stringify(nextRoleConfig), updatedAt: now })
+          .where(eq(resumes.id, roleResume.id));
+        const [updatedRow] = await db
+          .select()
+          .from(resumes)
+          .where(eq(resumes.id, roleResume.id));
+        if (updatedRow) updatedResumes.push(toResumeRecord(updatedRow));
+      }
+
+      return {
+        status: 200 as const,
+        payload: {
+          templateId: targetTemplateId,
+          masterResume: toResumeRecord(currentMasterRow),
+          updatedCount: updatedResumes.length,
+          skippedSubmittedCount,
+          updatedResumes,
+        },
+      };
+    });
+
+    if (outcome.status === 404) {
+      return c.json({ error: 'No Master resume found' }, 404);
+    }
+
+    eventBus.emit('resumes', undefined, 'http');
+    return c.json(outcome.payload);
+  });
+
   app.put('/api/resumes/:id', async (c) => {
     const id = c.req.param('id');
     const body = await c.req.json();
@@ -529,6 +639,27 @@ export function createApp(db: StudioDb, options: CreateAppOptions = {}) {
       if (!existing) return { status: 404 as const };
       if (expectedUpdatedAt && existing.updatedAt !== expectedUpdatedAt) {
         return { status: 409 as const, current: toResumeRecord(existing) };
+      }
+
+      if (parsed.data.config && !existing.isMaster) {
+        const existingConfig = ResumeConfigSchema.parse(JSON.parse(existing.configJson));
+        const templateChanged =
+          parsed.data.config.template_name !== existingConfig.template_name ||
+          parsed.data.config.cover_letter_template_name !==
+            existingConfig.cover_letter_template_name;
+
+        if (templateChanged) {
+          const linkedJobs = await db
+            .select()
+            .from(jobPostings)
+            .where(eq(jobPostings.resumeId, id));
+          if (linkedJobs.some((job) => isJobSubmitted(job))) {
+            return {
+              status: 400 as const,
+              error: 'Template cannot be changed after an application has been submitted.',
+            };
+          }
+        }
       }
 
       const now = new Date().toISOString();
@@ -547,6 +678,7 @@ export function createApp(db: StudioDb, options: CreateAppOptions = {}) {
     });
 
     if (outcome.status === 404) return c.json({ error: 'Resume not found' }, 404);
+    if (outcome.status === 400) return c.json({ error: outcome.error }, 400);
     if (outcome.status === 409) {
       return c.json(
         { error: 'Resume was modified externally', current: outcome.current },

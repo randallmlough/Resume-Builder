@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import type { ResumeConfig, ResumeData } from '../../shared/schema.js';
+import { applyTemplatePackToConfig } from '../../shared/templates.js';
+import { TemplateFormattingOverrideSchema } from '../../shared/templateStyles.js';
 
 const HexColorSchema = z
   .string()
@@ -10,6 +12,10 @@ const NonEmptyTrimmedString = z.string().trim().min(1, 'Value cannot be empty or
 
 export const ResumePatchOpSchema = z.discriminatedUnion('op', [
   z.object({
+    op: z.literal('set_headline'),
+    headline: z.string(),
+  }),
+  z.object({
     op: z.literal('set_summary'),
     summary: z.string(),
   }),
@@ -17,6 +23,7 @@ export const ResumePatchOpSchema = z.discriminatedUnion('op', [
     op: z.literal('update_contact'),
     email: z.string().optional(),
     phone: z.string().optional(),
+    location: z.string().optional(),
     linkedin: z.string().optional(),
     github: z.string().optional(),
     website: z.string().optional(),
@@ -73,6 +80,8 @@ export const ResumePatchOpSchema = z.discriminatedUnion('op', [
   }),
   z.object({
     op: z.literal('update_config'),
+    template_name: z.enum(['single-column', 'ats-modern']).optional(),
+    template_styles: z.record(z.string(), TemplateFormattingOverrideSchema).optional(),
     accent_color: HexColorSchema.optional(),
     muted_color: HexColorSchema.optional(),
     hide_summary: z.boolean().optional(),
@@ -200,6 +209,12 @@ export function applyResumePatches(
     const op = ResumePatchOpSchema.parse(rawOp);
 
     switch (op.op) {
+      case 'set_headline': {
+        nextData.headline = op.headline;
+        applied.push('Updated target headline');
+        break;
+      }
+
       case 'set_summary': {
         nextData.summary = op.summary;
         applied.push('Updated summary');
@@ -209,6 +224,7 @@ export function applyResumePatches(
       case 'update_contact': {
         if (op.email !== undefined) nextData.contact.email = op.email;
         if (op.phone !== undefined) nextData.contact.phone = op.phone;
+        if (op.location !== undefined) nextData.contact.location = op.location;
         if (op.linkedin !== undefined) nextData.contact.linkedin = op.linkedin;
         if (op.github !== undefined) nextData.contact.github = op.github;
         if (op.website !== undefined) nextData.contact.website = op.website;
@@ -420,6 +436,20 @@ export function applyResumePatches(
       }
 
       case 'update_config': {
+        if (op.template_name !== undefined) {
+          Object.assign(nextConfig, applyTemplatePackToConfig(nextConfig, op.template_name));
+        }
+        if (op.template_styles !== undefined) {
+          const mergedStyles = { ...(nextConfig.template_styles ?? {}) };
+          for (const [tplId, ov] of Object.entries(op.template_styles)) {
+            const prevOv = mergedStyles[tplId] ?? {};
+            mergedStyles[tplId] = {
+              resume: { ...(prevOv.resume ?? {}), ...(ov.resume ?? {}) },
+              coverLetter: { ...(prevOv.coverLetter ?? {}), ...(ov.coverLetter ?? {}) },
+            };
+          }
+          nextConfig.template_styles = mergedStyles;
+        }
         if (op.accent_color !== undefined) {
           nextConfig.accent_color = op.accent_color.replace(/^#/, '');
         }
