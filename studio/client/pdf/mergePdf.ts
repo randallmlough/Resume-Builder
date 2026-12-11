@@ -6,18 +6,31 @@ const US_LETTER_HEIGHT = 792; // 11 in * 72 pt/in
 const IMAGE_MARGIN = 28; // ~0.4 in margin around image pages
 
 /**
- * Merges a Typst-compiled PDF with any attached letters of recommendation (PDF, PNG, or JPG)
- * in their exact user-configured order, completely client-side via pdf-lib.
+ * Merges one or more Typst-compiled PDFs in order, followed by any attached
+ * recommendation letters (PDF, PNG, or JPG) in their user-configured order,
+ * completely client-side via pdf-lib.
  */
-export async function mergePdfWithAttachments(
-  basePdfBytes: Uint8Array,
-  attachments: RecommendationLetterRecord[]
+export async function mergePdfsWithAttachments(
+  pdfDocuments: Uint8Array[],
+  attachments: RecommendationLetterRecord[] = []
 ): Promise<Uint8Array> {
-  if (attachments.length === 0) {
-    return basePdfBytes;
+  if (pdfDocuments.length === 0) {
+    throw new Error('At least one PDF document is required to merge');
   }
 
-  const merged = await PDFDocument.load(basePdfBytes);
+  if (pdfDocuments.length === 1 && attachments.length === 0) {
+    return pdfDocuments[0];
+  }
+
+  const merged = await PDFDocument.load(pdfDocuments[0]);
+
+  for (const extraBytes of pdfDocuments.slice(1)) {
+    const srcDoc = await PDFDocument.load(extraBytes, { ignoreEncryption: true });
+    const copiedPages = await merged.copyPages(srcDoc, srcDoc.getPageIndices());
+    for (const page of copiedPages) {
+      merged.addPage(page);
+    }
+  }
 
   for (const letter of attachments) {
     const res = await fetch(letter.fileUrl);
@@ -55,4 +68,14 @@ export async function mergePdfWithAttachments(
   }
 
   return merged.save();
+}
+
+/**
+ * Merges a single Typst-compiled PDF with any attached letters of recommendation.
+ */
+export async function mergePdfWithAttachments(
+  basePdfBytes: Uint8Array,
+  attachments: RecommendationLetterRecord[]
+): Promise<Uint8Array> {
+  return mergePdfsWithAttachments([basePdfBytes], attachments);
 }

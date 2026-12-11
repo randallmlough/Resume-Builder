@@ -28,4 +28,20 @@ Special chars: 100% & $50 #tag.
     expect(out).toContain('+ Step one');
     expect(out).toContain('#line(length: 100%');
   });
+
+  it('inserts a paragraph break after lists before following text', () => {
+    const md = `- First point
+- Second point
+
+Closing paragraph.`;
+
+    const out = markdownToTypst(md);
+    expect(out).toBe('- First point\n- Second point\n\nClosing paragraph.');
+  });
+
+  it('preserves Markdown two-space hard line breaks as Typst linebreaks', () => {
+    const md = 'Best regards,  \nRandall Lough';
+    const out = markdownToTypst(md);
+    expect(out).toBe('Best regards, \\\nRandall Lough');
+  });
 });
