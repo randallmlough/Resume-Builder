@@ -3,6 +3,7 @@ import { z } from 'zod';
 export const ContactSchema = z.object({
   email: z.string().default(''),
   phone: z.string().default(''),
+  location: z.string().optional().default(''),
   linkedin: z.string().default(''),
   github: z.string().default(''),
   website: z.string().default(''),
@@ -82,6 +83,7 @@ export const SkillSchema = z.union([
 export const ResumeDataSchema = z.object({
   $schema: z.string().optional(),
   name: z.string().default(''),
+  headline: z.string().optional().default(''),
   contact: ContactSchema.default({}),
   summary: z.string().default(''),
   experience: z.array(JobSchema).default([]),

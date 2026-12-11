@@ -72,12 +72,59 @@ const WANTED = [
       'https://raw.githubusercontent.com/SorkinType/Merriweather-Sans/master/fonts/ttf/MerriweatherSans-BoldItalic.ttf',
     ],
   },
+  // Inter (Modern ATS sans-serif)
+  {
+    name: 'Inter-Regular.ttf',
+    urls: [
+      'https://fonts.gstatic.com/s/inter/v21/UcCO3FwrK3iLTeHuS_nVMrMxCp50SjIw2boKoduKmMEVuLyfMZg.ttf',
+    ],
+  },
+  {
+    name: 'Inter-Medium.ttf',
+    urls: [
+      'https://fonts.gstatic.com/s/inter/v21/UcCO3FwrK3iLTeHuS_nVMrMxCp50SjIw2boKoduKmMEVuI6fMZg.ttf',
+    ],
+  },
+  {
+    name: 'Inter-SemiBold.ttf',
+    urls: [
+      'https://fonts.gstatic.com/s/inter/v21/UcCO3FwrK3iLTeHuS_nVMrMxCp50SjIw2boKoduKmMEVuGKYMZg.ttf',
+    ],
+  },
+  {
+    name: 'Inter-Bold.ttf',
+    urls: [
+      'https://fonts.gstatic.com/s/inter/v21/UcCO3FwrK3iLTeHuS_nVMrMxCp50SjIw2boKoduKmMEVuFuYMZg.ttf',
+    ],
+  },
+  {
+    name: 'Inter-Italic.ttf',
+    urls: [
+      'https://fonts.gstatic.com/s/inter/v21/UcCM3FwrK3iLTcvneQg7Ca725JhhKnNqk4j1ebLhAm8SrXTc2dthjQ.ttf',
+    ],
+  },
+  {
+    name: 'Inter-BoldItalic.ttf',
+    urls: [
+      'https://fonts.gstatic.com/s/inter/v21/UcCM3FwrK3iLTcvneQg7Ca725JhhKnNqk4j1ebLhAm8SrXTcPtxhjQ.ttf',
+    ],
+  },
 ];
 
 await fs.mkdir(outDir, { recursive: true });
 
 let downloaded = 0;
 for (const font of WANTED) {
+  const dest = path.join(outDir, font.name);
+  try {
+    const stat = await fs.stat(dest);
+    if (stat.size > 10000) {
+      downloaded++;
+      continue;
+    }
+  } catch {
+    // file does not exist yet
+  }
   let ok = false;
   for (const url of font.urls) {
     try {
@@ -85,7 +132,7 @@ for (const font of WANTED) {
       if (res.ok) {
         const buf = Buffer.from(await res.arrayBuffer());
         if (buf.length > 10000) {
-          await fs.writeFile(path.join(outDir, font.name), buf);
+          await fs.writeFile(dest, buf);
           console.log(`Downloaded ${font.name} (${(buf.length / 1024).toFixed(1)} KB) from ${url}`);
           downloaded++;
           ok = true;

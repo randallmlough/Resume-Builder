@@ -11,6 +11,9 @@ import compilerWasmUrl from '@myriaddreamin/typst-ts-web-compiler/pkg/typst_ts_w
 import rendererWasmUrl from '@myriaddreamin/typst-ts-renderer/pkg/typst_ts_renderer_bg.wasm?url';
 import singleColumnTemplate from '../../templates/single-column.typ?raw';
 import coverLetterTemplate from '../../templates/cover-letter.typ?raw';
+import atsModernTemplate from '../../templates/ats-modern.typ?raw';
+import atsModernCoverLetterTemplate from '../../templates/ats-modern-cover-letter.typ?raw';
+import { getTemplatePack } from '../../shared/templates';
 
 const FONT_FILES = [
   'Merriweather-Regular.ttf',
@@ -21,6 +24,12 @@ const FONT_FILES = [
   'MerriweatherSans-Bold.ttf',
   'MerriweatherSans-Italic.ttf',
   'MerriweatherSans-BoldItalic.ttf',
+  'Inter-Regular.ttf',
+  'Inter-Medium.ttf',
+  'Inter-SemiBold.ttf',
+  'Inter-Bold.ttf',
+  'Inter-Italic.ttf',
+  'Inter-BoldItalic.ttf',
 ];
 
 export interface WorkerCompileRequest {
@@ -98,6 +107,8 @@ async function ensureInitialized() {
 
     c.addSource('/single-column.typ', singleColumnTemplate);
     c.addSource('/cover-letter.typ', coverLetterTemplate);
+    c.addSource('/ats-modern.typ', atsModernTemplate);
+    c.addSource('/ats-modern-cover-letter.typ', atsModernCoverLetterTemplate);
 
     compiler = c;
     renderer = r;
@@ -149,7 +160,26 @@ self.onmessage = async (event: MessageEvent<WorkerCompileRequest | { type: 'init
     compiler.addSource('/resume.json', msg.resumeJson);
     compiler.addSource('/config.json', msg.configJson);
 
-    const mainFilePath = msg.mode === 'cover-letter' ? '/cover-letter.typ' : '/single-column.typ';
+    let parsedTemplateName: string | undefined;
+    let parsedCoverTemplateName: string | undefined;
+    try {
+      const cfg = JSON.parse(msg.configJson) as {
+        template_name?: string;
+        cover_letter_template_name?: string;
+      };
+      parsedTemplateName = cfg.template_name;
+      parsedCoverTemplateName = cfg.cover_letter_template_name;
+    } catch {
+      // fall back to default template pack
+    }
+
+    const pack = getTemplatePack(
+      msg.mode === 'cover-letter'
+        ? parsedCoverTemplateName || parsedTemplateName
+        : parsedTemplateName
+    );
+    const mainFilePath =
+      msg.mode === 'cover-letter' ? `/${pack.coverLetterTemplate}.typ` : `/${pack.resumeTemplate}.typ`;
     if (msg.mode === 'cover-letter') {
       compiler.addSource('/cover-letter-body.typ', msg.coverLetterTypst ?? '');
     }
